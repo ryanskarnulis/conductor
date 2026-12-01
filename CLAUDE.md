@@ -509,6 +509,9 @@ regenerate. Components live in `src/design/` (`cd-` classes in
   lands only once its record exists, and `turn_ended` goes out after the
   ledger commit. Queues and turn state are bounded; a lagging follower is
   resynced from a snapshot. `GET …/activity` stays as the poll fallback.
+- **Voice controls** match the fleet (agent-standard `voice.md`): the menu's
+  "Spoken replies" switch, holding the mic (vendored `MicHold`) to flip it,
+  and muting cuts off a reply already playing.
 - **Barge-in** (#77): the page passes `bargeIn` to the vendored MicButton
   ("Talk over replies", off unless turned on, `localStorage`), and a turn
   said over a reply carries the voice client's `Heard` (`MessageCreate.heard`,

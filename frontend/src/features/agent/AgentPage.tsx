@@ -23,7 +23,8 @@ import {
 import { earcons, setSound, soundOn } from '../../design/earcons'
 import { prefersReducedMotion } from '../../design/motion'
 import { MicButton } from '../../voice/MicButton'
-import { playText, type Heard } from '../../voice/tts'
+import { MicHold } from '../../voice/MicHold'
+import { playText, stopPlayback, type Heard } from '../../voice/tts'
 import type { AgentStopReason, CardOutcome, Surface, Timeline, WaitingCard } from '../../types/agent'
 import { ConductorMark } from './ConductorMark'
 import { activityLabel, elapsedSuffix } from './delegateCalls'
@@ -376,7 +377,10 @@ export function AgentPage() {
 
   // Voice-output toggle (fleet UX rule: voice in → voice out, typed in → silent).
   const [voiceOutput, setVoiceOutput] = useState(() => localStorage.getItem('agent-voice-output') !== 'off')
+  // Muting also cuts off a reply already being spoken; the stop settles it,
+  // so a hands-free loop waiting on audioIdle() reopens the mic.
   const toggleVoiceOutput = () => {
+    if (voiceOutput) stopPlayback()
     setVoiceOutput((on) => {
       localStorage.setItem('agent-voice-output', on ? 'off' : 'on')
       return !on
@@ -824,7 +828,10 @@ export function AgentPage() {
                     rows={1}
                     disabled={sending || threads.closing}
                   />
-                  <MicButton onTranscript={onTranscript} disabled={sending || threads.closing} bargeIn={bargeIn} />
+                  {/* Hold the mic to flip spoken replies; a tap still talks. */}
+                  <MicHold className="agent-mic" muted={!voiceOutput} onHold={toggleVoiceOutput}>
+                    <MicButton onTranscript={onTranscript} disabled={sending || threads.closing} bargeIn={bargeIn} />
+                  </MicHold>
                   <ToggleMenu
                     label="Composer options"
                     marked={incognito}

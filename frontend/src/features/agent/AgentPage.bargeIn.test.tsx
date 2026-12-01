@@ -202,6 +202,25 @@ describe('AgentPage: barge-in (#77)', () => {
     expect(spoken.some((body) => body.includes('Tasks answered.'))).toBe(false)
   })
 
+  it('holding the mic flips spoken replies and marks it muted (fleet voice controls)', async () => {
+    await openPage()
+    const mic = screen.getByRole('button', { name: /start voice conversation/i })
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      fireEvent.pointerDown(mic, { button: 0, clientX: 5, clientY: 5, pointerId: 1 })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600)
+      })
+      fireEvent.pointerUp(mic, { clientX: 5, clientY: 5, pointerId: 1 })
+      fireEvent.click(mic, { detail: 1 })
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(createVad).not.toHaveBeenCalled()
+    expect(localStorage.getItem('agent-voice-output')).toBe('off')
+    expect(mic.closest('.agent-mic')).toHaveClass('agent-mic--muted')
+  })
+
   it('never sends the report with an incognito turn', async () => {
     await openPage()
     await startTalking()

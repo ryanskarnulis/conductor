@@ -1,7 +1,9 @@
 // vendored voice module — canonical: speech/client/frontend/tts.ts (agent-standard/voice.md); re-copy, never edit
 // Voice out: fetch spoken audio for a piece of agent commentary and play it.
 // Best-effort by design — if voice is unavailable (503/502) or autoplay is
-// blocked, the commentary is still on screen, so failures are silent.
+// blocked, the commentary is still on screen. A reply that fails to play once
+// the element is unlocked plays a short falling failure cue instead, so a
+// listener who isn't looking knows to read the screen (see playFailureCue).
 //
 // Mobile autoplay: iOS Safari and Android Chrome refuse play() outside a user
 // gesture, and the agent reply lands seconds after the tap that requested it.
@@ -128,9 +130,105 @@ export function audioIdle(): Promise<void> {
  * reply has been heard, with how it finished. Never rejects.
  */
 export function playText(text: string, observer?: PlaybackObserver): Promise<PlaybackOutcome> {
-  const playback = speak(text, observer)
+  const request = ++requests
+  const playback = speak(text, observer).then(async (outcome) => {
+    // Only the newest request cues: an older one that failed was superseded.
+    if (FAILED.has(outcome) && request === requests) await playFailureCue()
+    return outcome
+  })
   currentPlayback = playback
   return playback
+}
+
+/** Outcomes that mean the listener heard nothing they were owed. `blocked`
+ * is left out: the element is locked, so the cue would be refused too. */
+const FAILED: ReadonlySet<PlaybackOutcome> = new Set(['error', 'no_audio', 'timeout'])
+/** Shortest gap between two failure cues, so an outage that fails a spoken
+ * acknowledgment and then the reply sounds one cue, not two. */
+const FAILURE_CUE_GAP_MS = 10_000
+/** Upper bound on waiting for the cue to end, should its onended never fire. */
+const FAILURE_CUE_MAX_MS = 1_500
+/** Counts playText() calls, so a superseded failure stays quiet. */
+let requests = 0
+let lastCueAt = -Infinity
+let failureCue: string | null = null
+
+/**
+ * Play the failure cue — two short falling tones — through the shared element,
+ * and resolve when it has ended. Quiet when the element was never unlocked,
+ * when a clip is live, or within FAILURE_CUE_GAP_MS of the last cue.
+ * stopPlayback() cuts it off like any clip. Never rejects.
+ */
+function playFailureCue(): Promise<void> {
+  const now = Date.now()
+  if (!unlocked || liveUrl !== null || now - lastCueAt < FAILURE_CUE_GAP_MS) {
+    return Promise.resolve()
+  }
+  lastCueAt = now
+  const el = element()
+  failureCue ??= toneWav([
+    [660, 0.12],
+    [0, 0.05],
+    [440, 0.2],
+  ])
+  el.src = failureCue
+  return new Promise<void>((resolve) => {
+    let settled = false
+    const done = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(cap)
+      pendingStops.delete(stop)
+      resolve()
+    }
+    const stop = () => {
+      el.pause()
+      done()
+    }
+    const cap = setTimeout(done, FAILURE_CUE_MAX_MS)
+    pendingStops.add(stop)
+    el.onplaying = null
+    el.onended = done
+    el.onerror = done
+    el.play().then(undefined, done)
+  })
+}
+
+/** A mono 8 kHz 8-bit WAV data URL of the given [hertz, seconds] tones (0 Hz
+ * is a rest), each faded in and out so it doesn't click. */
+function toneWav(tones: [number, number][]): string {
+  const rate = 8000
+  const samples: number[] = []
+  for (const [hz, seconds] of tones) {
+    const n = Math.round(rate * seconds)
+    for (let i = 0; i < n; i++) {
+      const fade = Math.min(1, i / 80, (n - i) / 80)
+      const wave = hz ? Math.sin((2 * Math.PI * hz * i) / rate) : 0
+      samples.push(128 + Math.round(40 * fade * wave))
+    }
+  }
+  const bytes = new Uint8Array(44 + samples.length)
+  const view = new DataView(bytes.buffer)
+  const ascii = (at: number, text: string) => {
+    for (let i = 0; i < text.length; i++) bytes[at + i] = text.charCodeAt(i)
+  }
+  ascii(0, 'RIFF')
+  view.setUint32(4, 36 + samples.length, true)
+  ascii(8, 'WAVE')
+  ascii(12, 'fmt ')
+  view.setUint32(16, 16, true)
+  view.setUint16(20, 1, true)
+  view.setUint16(22, 1, true)
+  view.setUint32(24, rate, true)
+  view.setUint32(28, rate, true)
+  view.setUint16(32, 1, true)
+  view.setUint16(34, 8, true)
+  ascii(36, 'data')
+  view.setUint32(40, samples.length, true)
+  bytes.set(samples, 44)
+  let binary = ''
+  for (const b of bytes) binary += String.fromCharCode(b)
+  return `data:audio/wav;base64,${btoa(binary)}`
 }
 
 /**
