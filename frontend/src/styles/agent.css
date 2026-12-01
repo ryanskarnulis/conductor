@@ -367,6 +367,33 @@ main.agent-page {
   border-radius: 11px;
 }
 
+/* Hold the mic to flip spoken replies (vendored MicHold). The wrapper is
+   layout-neutral; the hold must not raise the callout menu or select text. */
+.agent-mic { display: contents; }
+.agent-mic .mic-button {
+  position: relative;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+}
+/* Spoken replies off: a small speaker-off mark tucked into the mic's corner. */
+.agent-mic--muted .mic-button::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 10px;
+  height: 10px;
+  background: var(--text-muted);
+  -webkit-mask: var(--agent-mute-mark) center / contain no-repeat;
+  mask: var(--agent-mute-mark) center / contain no-repeat;
+  pointer-events: none;
+}
+.agent-mic--muted {
+  --agent-mute-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5z'/%3E%3Cline x1='22' x2='16' y1='9' y2='15'/%3E%3Cline x1='16' x2='22' y1='9' y2='15'/%3E%3C/svg%3E");
+}
+
 /* Voice controls (vendored MicButton + the local voice-output toggle). */
 .mic-button,
 .agent-voice-toggle {
