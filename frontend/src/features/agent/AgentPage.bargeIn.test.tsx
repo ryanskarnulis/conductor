@@ -91,6 +91,8 @@ const exchange = (words: string, reply: string): MessageExchange => ({
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
+  // Barge-in is off by default; these tests exercise it turned on.
+  localStorage.setItem('agent-barge-in', 'on')
   if (audio[0]) Object.assign(audio[0], { src: '', currentTime: 0, duration: NaN, onended: null })
   play.mockReset().mockResolvedValue(undefined)
   vi.stubGlobal('Audio', FakeAudio)
@@ -146,7 +148,16 @@ async function cutTheReplyAQuarterIn() {
 }
 
 describe('AgentPage: barge-in (#77)', () => {
-  it('is on by default: talking over a reply stops it and the next turn says how much was heard', async () => {
+  it('is off by default: the mic stays shut while a reply plays', async () => {
+    localStorage.clear()
+    await openPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Composer options' }))
+    expect(screen.getByRole('menuitemcheckbox', { name: /Talk over replies/ })).toHaveAttribute('aria-checked', 'false')
+    await startTalking()
+    expect(createVad.mock.calls[0][0].onSustainedSpeech).toBeUndefined()
+  })
+
+  it('turned on, talking over a reply stops it and the next turn says how much was heard', async () => {
     await openPage()
     fireEvent.click(screen.getByRole('button', { name: 'Composer options' }))
     expect(screen.getByRole('menuitemcheckbox', { name: /Talk over replies/ })).toHaveAttribute('aria-checked', 'true')
