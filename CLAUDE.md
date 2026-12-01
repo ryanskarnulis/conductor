@@ -510,7 +510,7 @@ regenerate. Components live in `src/design/` (`cd-` classes in
   ledger commit. Queues and turn state are bounded; a lagging follower is
   resynced from a snapshot. `GET …/activity` stays as the poll fallback.
 - **Barge-in** (#77): the page passes `bargeIn` to the vendored MicButton
-  ("Talk over replies", on unless turned off, `localStorage`), and a turn
+  ("Talk over replies", off unless turned on, `localStorage`), and a turn
   said over a reply carries the voice client's `Heard` (`MessageCreate.heard`,
   snake case, bounded). Code keeps it on the newest answered turn in the
   window (`ledger_turns.heard`) only when its `total_chars` is that reply's

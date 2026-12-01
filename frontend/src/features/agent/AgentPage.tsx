@@ -383,8 +383,8 @@ export function AgentPage() {
     })
   }
   // Barge-in (#77): talking over a spoken reply stops it, and the next turn
-  // says how much of it was heard. On unless the person turned it off.
-  const [bargeIn, setBargeIn] = useState(() => localStorage.getItem('agent-barge-in') !== 'off')
+  // says how much of it was heard. Off unless the person turned it on.
+  const [bargeIn, setBargeIn] = useState(() => localStorage.getItem('agent-barge-in') === 'on')
   const toggleBargeIn = () => {
     setBargeIn((on) => {
       localStorage.setItem('agent-barge-in', on ? 'off' : 'on')
