@@ -57,3 +57,35 @@ def test_llm_and_turn_settings_env_overrides(
     assert settings.llamacpp_model == "some-other-model"
     assert settings.llamacpp_timeout_seconds == 42.5
     assert settings.conductor_max_tokens == 1024
+
+
+def test_compose_defaults_speech_urls_but_keeps_empty_as_voiceless() -> None:
+    """Voice is on by default, and an explicit empty value still turns it off.
+
+    ``${VAR:-default}`` also replaces an empty value, so ``SPEECH_BASE_URL=``
+    in .env could never run voiceless (#276, as PCC#101). Compose must use
+    ``${VAR-default}``: the default only when the variable is unset.
+    """
+    compose = (Path(__file__).resolve().parents[2] / "docker-compose.yml").read_text()
+
+    expected = {
+        "SPEECH_BASE_URL": "${SPEECH_BASE_URL-http://host.docker.internal:8400/v1}",
+        "TTS_BASE_URL": "${TTS_BASE_URL-http://host.docker.internal:8410/v1}",
+    }
+    for var, want in expected.items():
+        line = next(
+            stripped
+            for raw in compose.splitlines()
+            if (stripped := raw.strip()).startswith(f"{var}:")
+        )
+        assert line == f"{var}: {want}", f"{var} default drifted: {line!r}"
+
+
+def test_empty_speech_base_url_is_voice_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # What compose hands the container when .env says SPEECH_BASE_URL= (#276).
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SPEECH_BASE_URL", "")
+
+    assert not Settings().speech_base_url

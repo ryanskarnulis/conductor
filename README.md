@@ -76,8 +76,9 @@ chess…") from the first activity-poll beat naming each `ask_<app>` delegate
 (`frontend/src/features/agent/voiceAck.ts`), so the wait never reads as dead
 air. Configure with
 `SPEECH_BASE_URL` / `TTS_BASE_URL` / `STT_MODEL` / `TTS_MODEL` / `TTS_VOICE`
-(defaults in `app/config.py`); leave `SPEECH_BASE_URL` unset to run
-voiceless — the voice endpoints answer 503 and nothing else changes.
+(defaults in `app/config.py`; compose points both URLs at the shared
+speech service). Set `SPEECH_BASE_URL=` (empty) in `.env` to run voiceless —
+the voice endpoints answer 503 and nothing else changes.
 
 ## Ports
 
