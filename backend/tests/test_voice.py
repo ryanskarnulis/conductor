@@ -116,7 +116,11 @@ def test_stt_prompt_covers_the_fleet_routing_vocabulary() -> None:
 def test_speak_forwards_text_and_returns_audio_bytes() -> None:
     server = FakeSpeechServer(audio=b"kokoro-mp3")
     speech = SpeechClient(
-        vocabulary=VOCABULARY, client=server.client(), tts_model="tts-test", tts_voice="af_test"
+        vocabulary=VOCABULARY,
+        client=server.client(),
+        tts_client=server.client(),
+        tts_model="tts-test",
+        tts_voice="af_test",
     )
     assert speech.speak("Asked chess.") == b"kokoro-mp3"
     (request,) = server.requests
@@ -168,9 +172,21 @@ def test_transcribe_malformed_body_raises_response_error() -> None:
 
 
 def test_speak_upstream_http_error_raises_request_error() -> None:
-    speech = SpeechClient(vocabulary=VOCABULARY, client=FakeSpeechServer(status=503).client())
+    server = FakeSpeechServer(status=503)
+    speech = SpeechClient(vocabulary=VOCABULARY, client=server.client(), tts_client=server.client())
     with pytest.raises(SpeechRequestError):
         speech.speak("Done.")
+
+
+def test_speak_without_a_tts_server_raises_and_sends_nothing() -> None:
+    # speech#12: the STT server must never be sent Kokoro's model and voice.
+    server = FakeSpeechServer()
+    speech = SpeechClient(vocabulary=VOCABULARY, client=server.client())
+    with pytest.raises(SpeechRequestError, match="no TTS server configured"):
+        speech.speak("Done.")
+    assert server.requests == []
+    # Transcription is unaffected.
+    assert speech.transcribe(b"opus-bytes")
 
 
 # --- settings factory ---------------------------------------------------------
@@ -192,7 +208,7 @@ def test_factory_builds_split_clients(monkeypatch: pytest.MonkeyPatch) -> None:
     speech.close()
 
 
-def test_factory_single_backend_without_tts_url(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_factory_without_tts_url_has_no_tts_client(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(get_settings(), "speech_base_url", "http://speech:8400/v1")
     monkeypatch.setattr(get_settings(), "tts_base_url", None)
     speech = speech_client_from_settings()
@@ -209,7 +225,7 @@ def voice_client() -> Generator[TestClient, None, None]:
     """App client with a fake speech backend injected."""
     server = FakeSpeechServer()
     app.dependency_overrides[routes_voice.get_speech_client] = lambda: SpeechClient(
-        vocabulary=VOCABULARY, client=server.client()
+        vocabulary=VOCABULARY, client=server.client(), tts_client=server.client()
     )
     with TestClient(app) as client:
         yield client
@@ -350,12 +366,29 @@ def test_transcribe_upstream_failure_is_502() -> None:
 def test_speak_upstream_failure_is_502() -> None:
     server = FakeSpeechServer(status=503)
     app.dependency_overrides[routes_voice.get_speech_client] = lambda: SpeechClient(
+        vocabulary=VOCABULARY, client=server.client(), tts_client=server.client()
+    )
+    try:
+        with TestClient(app) as client:
+            response = client.post("/api/voice/speak", json={"text": "hi"})
+        assert response.status_code == 502
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_speak_without_a_tts_server_is_502_and_sends_nothing() -> None:
+    # No TTS_BASE_URL: 502 (the browser plays the failure cue), and Kokoro's
+    # model and voice never reach the STT server (speech#12).
+    server = FakeSpeechServer()
+    app.dependency_overrides[routes_voice.get_speech_client] = lambda: SpeechClient(
         vocabulary=VOCABULARY, client=server.client()
     )
     try:
         with TestClient(app) as client:
             response = client.post("/api/voice/speak", json={"text": "hi"})
         assert response.status_code == 502
+        assert "no TTS server configured" in response.json()["detail"]
+        assert server.requests == []
     finally:
         app.dependency_overrides.clear()
 
@@ -396,7 +429,7 @@ def test_a_written_date_is_spoken_as_month_and_day(monkeypatch: pytest.MonkeyPat
 
 def test_the_voice_is_sent_the_spoken_form() -> None:
     server = FakeSpeechServer()
-    speech = SpeechClient(vocabulary=VOCABULARY, client=server.client())
+    speech = SpeechClient(vocabulary=VOCABULARY, client=server.client(), tts_client=server.client())
     speech.speak("Due 2026-11-22.")
     (request,) = server.requests
     assert "2026-11-22" not in json.loads(request.read())["input"]
