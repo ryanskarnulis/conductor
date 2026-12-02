@@ -10,7 +10,9 @@ model) is ever required.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from collections.abc import Generator
 from pathlib import Path
 
@@ -29,6 +31,7 @@ from app.ai.speech_client import (
     SpeechResponseError,
 )
 from app.api import routes_voice
+from app.api.routes_voice import MAX_AUDIO_BYTES, MAX_SPEAK_TEXT_LENGTH
 from app.config import get_settings
 from app.main import app
 
@@ -257,6 +260,59 @@ def test_transcribe_saves_nothing_unless_capture_is_switched_on(
     assert heard == {"heard": "ask tasks what's due today"}
 
 
+class BlockingSpeechClient:
+    """A ``SpeechClient`` stand-in whose transcribe blocks the calling thread,
+    like a slow or cold-starting Speaches would."""
+
+    def __init__(self, delay: float) -> None:
+        self.delay = delay
+
+    def transcribe(self, data: bytes, filename: str = "audio.webm") -> str:
+        time.sleep(self.delay)
+        return "slow transcript"
+
+
+def test_transcribe_does_not_block_the_event_loop() -> None:
+    """A slow transcription must not stall the event loop (#273).
+
+    A background coroutine ticks every 5 ms for the whole request; with the
+    synchronous call on the loop, one tick would swallow the entire 250 ms
+    wait and the largest gap would exceed it."""
+    blocking = BlockingSpeechClient(delay=0.25)
+    app.dependency_overrides[routes_voice.get_speech_client] = lambda: blocking
+    gaps: list[float] = []
+
+    async def ticker() -> None:
+        last = time.perf_counter()
+        while True:
+            await asyncio.sleep(0.005)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+
+    async def run() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            beat = asyncio.create_task(ticker())
+            try:
+                return await client.post(
+                    "/api/voice/transcribe",
+                    files={"audio": ("clip.webm", b"opus-bytes", "audio/webm")},
+                )
+            finally:
+                beat.cancel()
+
+    try:
+        response = asyncio.run(run())
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json() == {"text": "slow transcript"}
+    assert gaps, "the ticker never ran"
+    assert max(gaps) < 0.15, f"event loop was blocked for {max(gaps):.3f}s"
+
+
 def test_speak_endpoint_returns_audio(voice_client: TestClient) -> None:
     response = voice_client.post("/api/voice/speak", json={"text": "Asked chess."})
     assert response.status_code == 200
@@ -377,3 +433,169 @@ def test_the_voice_is_sent_the_spoken_form() -> None:
     speech.speak("Due 2026-11-22.")
     (request,) = server.requests
     assert "2026-11-22" not in json.loads(request.read())["input"]
+
+
+# --- payload limits (agent-standard#56) -----------------------------------------------------
+
+
+class RecordingSpeechClient:
+    """A ``SpeechClient`` stand-in that records whether it was reached at all.
+
+    Rejected input must never touch the speech service: the whole point of the
+    limits is that oversized bytes are not forwarded upstream.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def transcribe(self, data: bytes, filename: str = "audio.webm") -> str:
+        self.calls.append("transcribe")
+        return "transcript"
+
+    def speak(self, text: str) -> bytes:
+        self.calls.append("speak")
+        return b"mp3-bytes"
+
+
+@pytest.fixture
+def recording_client() -> Generator[tuple[TestClient, RecordingSpeechClient], None, None]:
+    speech = RecordingSpeechClient()
+    app.dependency_overrides[routes_voice.get_speech_client] = lambda: speech
+    with TestClient(app) as client:
+        yield client, speech
+    app.dependency_overrides.clear()
+
+
+_BOUNDARY = "conductorvoiceboundary"
+_MULTIPART_HEAD = (
+    f"--{_BOUNDARY}\r\n"
+    'Content-Disposition: form-data; name="audio"; filename="clip.wav"\r\n'
+    "Content-Type: audio/wav\r\n\r\n"
+).encode()
+_MULTIPART_TAIL = f"\r\n--{_BOUNDARY}--\r\n".encode()
+# What the multipart envelope costs on top of the audio itself. The ceiling
+# bounds the whole request body, so the tests size the audio to hit it exactly.
+_ENVELOPE = len(_MULTIPART_HEAD) + len(_MULTIPART_TAIL)
+_MULTIPART_TYPE = f"multipart/form-data; boundary={_BOUNDARY}"
+_CHUNK = 64 * 1024
+
+
+def _upload_of_total_size(total: int) -> bytes:
+    """A multipart body whose *whole* length is exactly ``total`` bytes."""
+    body = _MULTIPART_HEAD + b"\0" * (total - _ENVELOPE) + _MULTIPART_TAIL
+    assert len(body) == total
+    return body
+
+
+def _chunked(body: bytes) -> Generator[bytes, None, None]:
+    """Yield the body in pieces: httpx sends an iterator without a length as
+    ``Transfer-Encoding: chunked``, which is the case a Content-Length check
+    alone cannot catch."""
+    for start in range(0, len(body), _CHUNK):
+        yield body[start : start + _CHUNK]
+
+
+def test_transcribe_accepts_a_body_at_the_exact_limit(
+    recording_client: tuple[TestClient, RecordingSpeechClient],
+) -> None:
+    client, speech = recording_client
+    response = client.post(
+        "/api/voice/transcribe",
+        content=_upload_of_total_size(MAX_AUDIO_BYTES),
+        headers={"content-type": _MULTIPART_TYPE},
+    )
+    assert response.status_code == 200
+    assert speech.calls == ["transcribe"]
+
+
+def test_transcribe_rejects_one_byte_over_the_limit(
+    recording_client: tuple[TestClient, RecordingSpeechClient],
+) -> None:
+    client, speech = recording_client
+    response = client.post(
+        "/api/voice/transcribe",
+        content=_upload_of_total_size(MAX_AUDIO_BYTES + 1),
+        headers={"content-type": _MULTIPART_TYPE},
+    )
+    assert response.status_code == 413
+    assert "too large" in response.json()["detail"]
+    assert speech.calls == []  # nothing was forwarded upstream
+
+
+def test_transcribe_rejects_a_chunked_upload_without_content_length(
+    recording_client: tuple[TestClient, RecordingSpeechClient],
+) -> None:
+    client, speech = recording_client
+    response = client.post(
+        "/api/voice/transcribe",
+        content=_chunked(_upload_of_total_size(MAX_AUDIO_BYTES + 1)),
+        headers={"content-type": _MULTIPART_TYPE},
+    )
+    assert "content-length" not in response.request.headers
+    assert response.request.headers["transfer-encoding"] == "chunked"
+    assert response.status_code == 413
+    assert speech.calls == []
+
+
+def test_transcribe_accepts_a_chunked_upload_at_the_limit(
+    recording_client: tuple[TestClient, RecordingSpeechClient],
+) -> None:
+    client, speech = recording_client
+    response = client.post(
+        "/api/voice/transcribe",
+        content=_chunked(_upload_of_total_size(MAX_AUDIO_BYTES)),
+        headers={"content-type": _MULTIPART_TYPE},
+    )
+    assert response.status_code == 200
+    assert speech.calls == ["transcribe"]
+
+
+def test_transcribe_rejects_an_oversized_declared_length(
+    recording_client: tuple[TestClient, RecordingSpeechClient],
+) -> None:
+    """A truthful ``Content-Length`` is refused before the body is read."""
+    client, speech = recording_client
+    response = client.post(
+        "/api/voice/transcribe",
+        content=b"x" * 16,
+        headers={
+            "content-type": _MULTIPART_TYPE,
+            "content-length": str(MAX_AUDIO_BYTES + 1),
+        },
+    )
+    assert response.status_code == 413
+    assert speech.calls == []
+
+
+def test_speak_accepts_text_at_the_exact_limit(
+    recording_client: tuple[TestClient, RecordingSpeechClient],
+) -> None:
+    client, speech = recording_client
+    response = client.post("/api/voice/speak", json={"text": "a" * MAX_SPEAK_TEXT_LENGTH})
+    assert response.status_code == 200
+    assert speech.calls == ["speak"]
+
+
+def test_speak_rejects_one_character_over_the_limit(
+    recording_client: tuple[TestClient, RecordingSpeechClient],
+) -> None:
+    client, speech = recording_client
+    response = client.post("/api/voice/speak", json={"text": "a" * (MAX_SPEAK_TEXT_LENGTH + 1)})
+    assert response.status_code == 422
+    assert speech.calls == []
+
+
+def test_speak_rejects_an_oversized_body_before_validating_it(
+    recording_client: tuple[TestClient, RecordingSpeechClient],
+) -> None:
+    """The byte ceiling covers the JSON side too: a megabyte-scale text field
+    is refused as a payload rather than buffered whole and then 422'd."""
+    client, speech = recording_client
+    body = b'{"text": "' + b"a" * (MAX_AUDIO_BYTES + 1) + b'"}'
+    response = client.post(
+        "/api/voice/speak",
+        content=body,
+        headers={"content-type": "application/json"},
+    )
+    assert response.status_code == 413
+    assert speech.calls == []
