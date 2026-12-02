@@ -142,11 +142,13 @@ class Settings(BaseSettings):
     # --- voice (shared workspace speech service) -----------------------------
     # ../speech/: Speaches STT on 8400, Kokoro-FastAPI TTS on 8410. Env var
     # names are the fleet voice contract's (../agent-standard/voice.md). Unset
-    # speech_base_url = voice off: /api/voice endpoints answer 503, everything
-    # else untouched.
+    # or empty speech_base_url = voice off: /api/voice endpoints answer 503,
+    # everything else untouched. (Compose supplies a default; an empty value in
+    # .env is how a deploy turns voice off, #276.)
     speech_base_url: str | None = None
-    # TTS on its own server (the house-voice Kokoro container); unset means
-    # speech_base_url serves both STT and TTS.
+    # TTS on its own server (the house-voice Kokoro container), required for
+    # spoken replies: unset means /api/voice/speak fails (502) while
+    # transcription still works (speech#12).
     tts_base_url: str | None = None
     stt_model: str = "Systran/faster-whisper-small"
     tts_model: str = "speaches-ai/Kokoro-82M-v1.0-ONNX"
