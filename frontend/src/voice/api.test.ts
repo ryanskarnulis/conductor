@@ -20,6 +20,24 @@ describe('transcribe', () => {
     await expect(transcribe(new Blob(['x']))).resolves.toBeNull()
   })
 
+  it('returns too-long on a 413, a clip over the size cap (speech#17)', async () => {
+    // Voice works; the clip was just too big. The vendored MicButton says so
+    // and keeps hands-free listening instead of calling voice unavailable.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ detail: 'Audio upload too large' }), { status: 413 }),
+      ),
+    )
+    await expect(transcribe(new Blob(['x']))).resolves.toEqual({ tooLong: true })
+  })
+
+  it('still returns null for the other refusals (502)', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 502 })))
+    await expect(transcribe(new Blob(['x']))).resolves.toBeNull()
+  })
+
   it('returns null when fetch rejects (offline backend, DNS/proxy loss, abort)', async () => {
     vi.stubGlobal(
       'fetch',
