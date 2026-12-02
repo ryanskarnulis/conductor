@@ -24,14 +24,22 @@
  */
 const TRANSCRIBE_DEADLINE_MS = 90_000
 
-/** Post the clip and read the transcript out of the response, or null when
- * voice is unavailable (503/502) or the body isn't the shape we expect. */
+/** What `transcribe` resolves for a recording over the voice route's size cap
+ * (a 413): voice works, that clip was just too long. The vendored MicButton
+ * says so and keeps a hands-free conversation listening (speech#17). */
+export interface TooLong {
+  tooLong: true
+}
+
+/** Post the clip and read the transcript out of the response; too-long for a
+ * clip over the size cap (413); null when voice is unavailable (503/502) or
+ * the body isn't the shape we expect. */
 async function requestTranscript(
   audio: Blob,
   filename: string,
   signal: AbortSignal,
   interactionId: string | undefined,
-): Promise<string | null> {
+): Promise<string | TooLong | null> {
   const form = new FormData()
   // The filename extension tells the speech backend the container format
   // (webm from MediaRecorder push-to-talk, wav from the hands-free VAD).
@@ -42,6 +50,7 @@ async function requestTranscript(
     signal,
     ...(interactionId ? { headers: { 'X-Interaction-Id': interactionId } } : {}),
   })
+  if (res.status === 413) return { tooLong: true }
   if (!res.ok) return null
   const data = (await res.json()) as { text?: unknown }
   return typeof data.text === 'string' ? data.text : null
@@ -49,8 +58,10 @@ async function requestTranscript(
 
 /**
  * Send recorded audio to the backend for transcription. Returns the
- * recognized text, or null when voice is unavailable (no speech service →
- * 503, speech backend down → 502) or the deadline expired. The caller feeds
+ * recognized text; `{ tooLong: true }` when the clip is over the backend's
+ * size cap (413), so the mic says so instead of calling voice unavailable; or
+ * null when voice is unavailable (no speech service → 503, speech backend
+ * down → 502) or the deadline expired. The caller feeds
  * the text into the same agent pipeline as typed input — voice never gets its
  * own path.
  *
@@ -68,7 +79,7 @@ export async function transcribe(
   audio: Blob,
   filename = 'clip.webm',
   interactionId?: string,
-): Promise<string | null> {
+): Promise<string | TooLong | null> {
   // Expiry has to convert into the same "unavailable" null every other failure
   // produces. Aborting alone would not be enough: a fetch that ignores the
   // signal — the wedge shape this guards against — leaves the request pending

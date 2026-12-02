@@ -1,6 +1,6 @@
 // vendored voice module — canonical: speech/client/frontend/MicButton.tsx (agent-standard/voice.md); re-copy, never edit
 import { useEffect, useRef, useState } from 'react'
-import { transcribe } from './api'
+import { transcribe, type TooLong } from './api'
 import { audioIdle, stopPlayback, takeHeard, unlockAudio, type Heard } from './tts'
 import { createVad, type Vad } from './vad'
 import { ListeningIcon, MicIcon } from './icons'
@@ -63,6 +63,16 @@ const LABELS: Record<MicState, string> = {
 const UNSUPPORTED_INSECURE = 'Voice needs a secure (https) page'
 const UNSUPPORTED_BROWSER = "This browser can't record audio"
 
+// A recording over the voice route's size cap (a 413, speech#17). Voice works;
+// this clip was just too big, so it is said plainly and hands-free carries on.
+const TOO_LONG = 'That recording was too long'
+
+/** `transcribe`'s answer for a recording over the size cap: the host's `./api`
+ * resolves `{ tooLong: true }` for a 413 (agent-standard/voice.md). */
+function tooLong(result: string | TooLong | null): result is TooLong {
+  return typeof result === 'object' && result !== null && result.tooLong === true
+}
+
 // Inline icons, not emoji: iOS renders an emoji-presentation character in
 // Apple Color Emoji whatever the surrounding style says, which put a color
 // mic in an otherwise monochrome row. The typographic states ('…', '■') are
@@ -90,6 +100,10 @@ const ICONS: Record<MicState, React.ReactNode> = {
  * greyed (`mic-unsupported`) and a tap says why in the `mic-error` line: the
  * page is not secure (browsers allow the mic only on https and localhost) or
  * the browser can't record. Voice is an enhancement, the text box always works.
+ *
+ * A recording over the voice route's size cap says "That recording was too
+ * long" in the `mic-error` line; hands-free keeps listening and push-to-talk
+ * goes back to idle, since voice itself is fine.
  */
 export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: MicButtonProps) {
   const [micState, setMicState] = useState<MicState>('idle')
@@ -191,7 +205,12 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
         setError('Voice input is unavailable.')
         return
       }
-      if (text.trim()) {
+      if (tooLong(text)) {
+        // Voice is fine, the clip was just too big: say so and keep listening.
+        setError(TOO_LONG)
+      } else if (text.trim()) {
+        // A clip that made it clears the too-long line it followed.
+        setError((shown) => (shown === TOO_LONG ? null : shown))
         // The agent turn, then its spoken reply — only when both are done is
         // it safe to listen for the next utterance (half-duplex), unless
         // barge-in is on and the mic listens over the reply for a cut-in.
@@ -209,17 +228,19 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
         await audioIdle()
         if (sessionRef.current !== session) return
       }
-      // Empty transcript: a VAD misfire, not worth nagging about.
+      // Empty transcript: a VAD misfire, not worth nagging about. Too long:
+      // already said, and the next utterance may well fit.
       if (!listening) vadRef.current?.resume()
       setMicState('listening')
     } catch {
       // Nothing above is meant to reject — the api client resolves its failures
-      // to null and tts.ts never rejects — so reaching here means the turn died
-      // somewhere unaccounted for. That is exactly the case that must not be
-      // resumed: an escape past the two lines above leaves the mic showing
-      // 'working' with the VAD paused and nothing left to reopen it, which on
-      // a phone is a session that has silently stopped listening (#232). End
-      // it like the unavailable branch — visibly, one tap from the way back.
+      // to null (or too-long) and tts.ts never rejects — so reaching here means
+      // the turn died somewhere unaccounted for. That is exactly the case that
+      // must not be resumed: an escape past the two lines above leaves the mic
+      // showing 'working' with the VAD paused and nothing left to reopen it,
+      // which on a phone is a session that has silently stopped listening
+      // (#232). End it like the unavailable branch — visibly, one tap from the
+      // way back.
       if (sessionRef.current !== session) return
       endConversation()
       setError('Voice conversation stopped — tap to start again.')
@@ -308,6 +329,8 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
       setMicState('idle')
       if (text === null) {
         setError('Voice input is unavailable.')
+      } else if (tooLong(text)) {
+        setError(TOO_LONG)
       } else if (text.trim()) {
         const heard = bargeIn ? takeHeard() : null
         void (heard
