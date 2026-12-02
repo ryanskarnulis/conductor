@@ -58,6 +58,11 @@ const LABELS: Record<MicState, string> = {
   transcribing: 'Transcribing',
 }
 
+// Why the mic is greyed out (#10). Browsers expose the mic only on secure
+// pages, so a plain-http page is the usual cause and gets its own line.
+const UNSUPPORTED_INSECURE = 'Voice needs a secure (https) page'
+const UNSUPPORTED_BROWSER = "This browser can't record audio"
+
 // Inline icons, not emoji: iOS renders an emoji-presentation character in
 // Apple Color Emoji whatever the surrounding style says, which put a color
 // mic in an otherwise monochrome row. The typographic states ('…', '■') are
@@ -81,8 +86,10 @@ const ICONS: Record<MicState, React.ReactNode> = {
  * talking, so the agent cannot hear itself. A second tap ends the session.
  *
  * When the VAD can't load, degrades to classic push-to-talk (tap to record,
- * tap to send). Renders nothing in browsers without MediaRecorder /
- * getUserMedia — voice is an enhancement, the text box always works.
+ * tap to send). In a browser without MediaRecorder / getUserMedia the mic is
+ * greyed (`mic-unsupported`) and a tap says why in the `mic-error` line: the
+ * page is not secure (browsers allow the mic only on https and localhost) or
+ * the browser can't record. Voice is an enhancement, the text box always works.
  */
 export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: MicButtonProps) {
   const [micState, setMicState] = useState<MicState>('idle')
@@ -130,7 +137,32 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
   const supported =
     typeof MediaRecorder !== 'undefined' &&
     typeof navigator.mediaDevices?.getUserMedia === 'function'
-  if (!supported) return null
+
+  if (!supported) {
+    // Greyed, not hidden: a mic that is there on one device and gone on
+    // another reads as broken voice (#10). Not `disabled`, so a tap can say
+    // why; every hook above has already run, so this early return is safe.
+    const reason = window.isSecureContext ? UNSUPPORTED_BROWSER : UNSUPPORTED_INSECURE
+    return (
+      <>
+        <button
+          type="button"
+          className="mic-button mic-unsupported"
+          aria-label="Voice input unavailable"
+          aria-disabled="true"
+          title={reason}
+          onClick={() => setError(reason)}
+        >
+          <MicIcon />
+        </button>
+        {error && (
+          <p className="mic-error" role="alert">
+            {error}
+          </p>
+        )}
+      </>
+    )
+  }
 
   function endConversation() {
     sessionRef.current++

@@ -3,7 +3,9 @@
 
 Speaches (STT) and Kokoro-FastAPI (TTS) both speak the OpenAI audio API, so
 the client is two POSTs over plain httpx, no SDK: `/audio/transcriptions`
-(multipart) and `/audio/speech` (JSON → mp3). The response body is validated
+(multipart) and `/audio/speech` (JSON → mp3). STT and TTS are separate
+servers in the fleet, so there is no TTS fallback: with no TTS server
+configured, `speak` raises at once. The response body is validated
 by a Pydantic wire model at the boundary; failures raise typed errors, never
 best-effort parses. The httpx clients are injected in tests
 (`httpx.MockTransport`), so live audio models never run in a suite.
@@ -78,9 +80,10 @@ class _TranscriptionResponse(BaseModel):
 class SpeechClient:
     """STT + TTS bound to OpenAI-compatible backends and model choices.
 
-    One backend serves both by default; `tts_client` splits TTS onto its own
-    server (the fleet house voice lives in a Kokoro-FastAPI container while
-    STT stays on Speaches)."""
+    `client` is the STT server (Speaches). `tts_client` is the TTS server (the
+    fleet house voice lives in a Kokoro-FastAPI container) and is required for
+    `speak`: the apps' TTS model (`kokoro`) and blended voice mean nothing to
+    Speaches, so `client` is never used for speech (speech#12)."""
 
     client: httpx.Client
     vocabulary: Vocabulary
@@ -119,10 +122,12 @@ class SpeechClient:
         """Text → spoken audio bytes. mp3, because every browser `<audio>`
         plays it and it's small enough for LAN round-trips. The text passes
         through the vocabulary's `speakable` on the way out — the caller's
-        string is display text."""
-        client = self.tts_client if self.tts_client is not None else self.client
+        string is display text. With no `tts_client`, raises
+        `SpeechRequestError` without sending anything."""
+        if self.tts_client is None:
+            raise SpeechRequestError("no TTS server configured (set TTS_BASE_URL)")
         try:
-            response = client.post(
+            response = self.tts_client.post(
                 "audio/speech",
                 json={
                     "model": self.tts_model,
@@ -157,7 +162,8 @@ def create_speech_client(
     """Build a SpeechClient against a real Speaches (e.g. host:8400/v1).
 
     `tts_base_url` points TTS at its own OpenAI-compatible server (the
-    Kokoro-FastAPI house voice); without it the one backend serves both.
+    Kokoro-FastAPI house voice). Without it (or a `tts_client`) transcription
+    works and `speak` raises `SpeechRequestError`.
     `client`/`tts_client` inject fakes in tests; otherwise the factory builds
     real httpx clients."""
     if client is None:
