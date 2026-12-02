@@ -6,6 +6,8 @@ down the exact same ``/agent`` pipeline as typed input — voice never gets its
 own path to the fleet. Both endpoints are rate-limited per client IP like the
 agent surface, answer 503 when no speech service is configured, and 502 when
 the upstream fails. Nothing here touches the database or the delegate tools.
+The only thing written is the opt-in debugging capture of each clip and its
+transcript (``conductor_voice_capture_dir``, off by default).
 """
 
 from __future__ import annotations
@@ -18,6 +20,7 @@ from pathlib import Path
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, field_validator
+from starlette.concurrency import run_in_threadpool
 
 from app.ai.speech import speech_client_from_settings
 from app.ai.speech_client import SpeechClient, SpeechError
@@ -90,12 +93,18 @@ async def transcribe(
     """STT proxy: browser audio in, plain text out.
 
     The client feeds the text into the same agent pipeline as typed input;
-    this endpoint itself reads and writes nothing."""
+    this endpoint touches no database and writes only the opt-in capture
+    (``conductor_voice_capture_dir``) of the clip and what was heard.
+
+    ``SpeechClient.transcribe`` is synchronous httpx and can wait out the full
+    upstream timeout, and the capture is file I/O, so both run in a worker
+    thread: conductor serves everything from one event loop, and a slow
+    transcription must not freeze live progress events and other requests."""
     client = _require(speech)
     data = await audio.read()
     filename = audio.filename or "audio.webm"
     try:
-        text = client.transcribe(data, filename=filename)
+        text = await run_in_threadpool(client.transcribe, data, filename=filename)
     except SpeechError as exc:
         logger.error("voice_transcribe_failed", error=str(exc))
         raise HTTPException(
@@ -103,7 +112,7 @@ async def transcribe(
             detail=f"speech service error: {exc}",
         ) from exc
     logger.info("voice_transcribed", audio_bytes=len(data), text_length=len(text))
-    _capture(data, filename, text)
+    await run_in_threadpool(_capture, data, filename, text)
     return TranscriptionResult(text=text)
 
 

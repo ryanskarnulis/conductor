@@ -10,7 +10,9 @@ model) is ever required.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from collections.abc import Generator
 from pathlib import Path
 
@@ -239,6 +241,59 @@ def test_transcribe_saves_nothing_unless_capture_is_switched_on(
     assert audio.read_bytes() == b"opus-bytes"
     heard = json.loads(audio.with_suffix(".json").read_text())
     assert heard == {"heard": "ask tasks what's due today"}
+
+
+class BlockingSpeechClient:
+    """A ``SpeechClient`` stand-in whose transcribe blocks the calling thread,
+    like a slow or cold-starting Speaches would."""
+
+    def __init__(self, delay: float) -> None:
+        self.delay = delay
+
+    def transcribe(self, data: bytes, filename: str = "audio.webm") -> str:
+        time.sleep(self.delay)
+        return "slow transcript"
+
+
+def test_transcribe_does_not_block_the_event_loop() -> None:
+    """A slow transcription must not stall the event loop (#273).
+
+    A background coroutine ticks every 5 ms for the whole request; with the
+    synchronous call on the loop, one tick would swallow the entire 250 ms
+    wait and the largest gap would exceed it."""
+    blocking = BlockingSpeechClient(delay=0.25)
+    app.dependency_overrides[routes_voice.get_speech_client] = lambda: blocking
+    gaps: list[float] = []
+
+    async def ticker() -> None:
+        last = time.perf_counter()
+        while True:
+            await asyncio.sleep(0.005)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+
+    async def run() -> httpx.Response:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            beat = asyncio.create_task(ticker())
+            try:
+                return await client.post(
+                    "/api/voice/transcribe",
+                    files={"audio": ("clip.webm", b"opus-bytes", "audio/webm")},
+                )
+            finally:
+                beat.cancel()
+
+    try:
+        response = asyncio.run(run())
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 200
+    assert response.json() == {"text": "slow transcript"}
+    assert gaps, "the ticker never ran"
+    assert max(gaps) < 0.15, f"event loop was blocked for {max(gaps):.3f}s"
 
 
 def test_speak_endpoint_returns_audio(voice_client: TestClient) -> None:
