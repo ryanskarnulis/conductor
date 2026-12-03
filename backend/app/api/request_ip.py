@@ -4,11 +4,12 @@ Trimmed from PCC's module: conductor has no write-guard, so the one question
 answered here is the rate limiter's — a spoof-resistant client key. The
 backend publishes no host port in the docker deployment: every request arrives
 either from inside its own container or from the nginx container (the trusted
-reverse proxy). Behind that proxy the key is the **rightmost**
-``X-Forwarded-For`` entry — the address nginx actually saw (appended via
-``$proxy_add_x_forwarded_for``). The leftmost entries are client-supplied and
-forgeable, so we never key on them. ``TRUSTED_PROXY_IPS`` names the proxy's
-network so we can tell those requests apart.
+reverse proxy). Behind that proxy the key is the **rightmost untrusted**
+``X-Forwarded-For`` entry: nginx appends the address it saw (the compose
+gateway when a front door such as Caddy sits in front), and the walk skips
+hops inside ``TRUSTED_PROXY_IPS`` until it reaches the visitor address the
+front door wrote. Entries further left are client-supplied and forgeable, so
+we never read past that point.
 """
 
 from __future__ import annotations
@@ -66,9 +67,13 @@ def is_trusted_proxy(ip: str | None) -> bool:
 def resolve_client_ip(request: Request) -> str | None:
     """Spoof-resistant client key for rate limiting.
 
-    Behind a trusted proxy, return the rightmost X-Forwarded-For entry (the
-    address nginx observed); otherwise the direct peer. Never keys on the
-    forgeable leftmost entries.
+    Behind a trusted proxy, walk X-Forwarded-For from the right, skipping every
+    entry that is itself a trusted proxy (nginx's gateway hop, then any front
+    door such as Caddy), and return the first entry that is not: the nearest
+    address no trusted hop vouches for. An unparseable entry counts as
+    untrusted, so the walk stops and returns it. Entries to its left are
+    client-supplied and never read. When every entry is trusted, or the header
+    is missing, fall back to the direct peer.
     """
     peer = direct_peer(request)
     if not is_trusted_proxy(peer):
@@ -77,6 +82,7 @@ def resolve_client_ip(request: Request) -> str | None:
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
         entries = [part.strip() for part in forwarded.split(",") if part.strip()]
-        if entries:
-            return entries[-1]
+        for entry in reversed(entries):
+            if not is_trusted_proxy(entry):
+                return entry
     return peer
