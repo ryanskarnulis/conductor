@@ -13,7 +13,8 @@ import type { SpeechEvents, Vad } from './vad'
 
 const transcribe = vi.hoisted(() => vi.fn())
 const createVad = vi.hoisted(() => vi.fn())
-vi.mock('./api', () => ({ transcribe }))
+// Voice status unknown (null): the mic behaves as before speech#14.
+vi.mock('./api', () => ({ transcribe, voiceStatus: vi.fn(async () => null) }))
 vi.mock('./vad', () => ({ createVad }))
 vi.mock('./wav', () => ({ encodeWav: () => new Blob(['wav']) }))
 vi.mock('./icons', () => ({ MicIcon: () => null, ListeningIcon: () => null }))

@@ -15,7 +15,7 @@ import { AgentPage } from './AgentPage'
 
 const transcribe = vi.hoisted(() => vi.fn())
 const createVad = vi.hoisted(() => vi.fn())
-vi.mock('../../voice/api', () => ({ transcribe }))
+vi.mock('../../voice/api', () => ({ transcribe, voiceStatus: vi.fn(async () => null) }))
 vi.mock('../../voice/vad', () => ({ createVad }))
 vi.mock('../../voice/wav', () => ({ encodeWav: () => new Blob(['wav']) }))
 vi.mock('../../voice/tts', async () => ({
