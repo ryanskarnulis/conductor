@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { answerCards, getConversation, postMessage, postNote, type SendOptions } from '../../api/agent'
 import { ApiError } from '../../api/client'
 import type { CardsAnswer, ConversationDetail, Surface } from '../../types/agent'
+import { followTurn, turnMayStillRun } from './followTurn'
 import { handoffFrom, type Handoff } from './handoff'
 import { shownText } from './turnView'
 
@@ -22,6 +23,9 @@ interface UseConversation {
   /** This session's incognito turns (#82): message id → the words or reply
    * the person read live. The server never wrote them; a reload forgets them. */
   liveWords: ReadonlyMap<number, string | null>
+  /** The live channel saw the turn end: if a send is following a turn the
+   * browser stopped waiting for (#279), read the thread for its answer now. */
+  turnEnded: () => void
   /** Record an action taken in the UI as a turn of its own. No model runs —
    * the sort panel files through the app directly, and the thread still has to
    * show that the question was answered. */
@@ -34,6 +38,13 @@ interface UseConversation {
    * The thread is read again either way; null when the tap failed. */
   tap: (cards: string[], answer: 'yes' | 'no', how?: { option?: number; surface?: Surface; resumes?: string }) => Promise<CardsAnswer | null>
 }
+
+/** Shown when a turn outlived the page's follow-up (#279): it is not a failure. */
+export const STILL_WORKING =
+  'Conductor is still working on this. The answer will appear in the thread when it is done.'
+/** An incognito reply is never written, so a recovered turn can't show it. */
+export const INCOGNITO_LOST =
+  'That turn finished, but an incognito reply isn’t kept, so it can’t be shown after a time-out.'
 
 /** Human-readable failure line for a `postMessage` run. */
 export function sendErrorMessage(e: unknown): string {
@@ -78,10 +89,27 @@ export function useConversation(
   const [errorState, setErrorState] = useState<Tagged<string> | null>(null)
   const [pending, setPending] = useState<Tagged<string> | null>(null)
   const [handoffState, setHandoffState] = useState<Tagged<Handoff> | null>(null)
+  // What a send that lost its connection follows a turn with (#279).
+  const wake = useRef<(() => void) | null>(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    // The ref's holder is read at unmount on purpose: whoever waits then is woken to stop.
+    const follower = wake
+    return () => {
+      mounted.current = false
+      follower.current?.()
+    }
+  }, [])
+  // The newest message id the page has read: where a send's own turn begins.
+  const newest = useRef(0)
   // Incognito turns' words and replies, by message id: this page's memory only.
   const [liveWords, setLiveWords] = useState<ReadonlyMap<number, string | null>>(() => new Map())
 
   const detail = forId(loaded, conversationId)
+  useEffect(() => {
+    newest.current = detail?.messages.reduce((id, m) => Math.max(id, m.id), 0) ?? 0
+  }, [detail])
   const error = forId(errorState, conversationId)
   const pendingText = forId(pending, conversationId)
   const handoff = forId(handoffState, conversationId)
@@ -112,6 +140,7 @@ export function useConversation(
       if (conversationId === null) return null
       setErrorState(null)
       setPending({ id: conversationId, value: content })
+      const after = newest.current
       let reply: string | null = null
       try {
         const exchange = options ? await postMessage(conversationId, content, options) : await postMessage(conversationId, content)
@@ -132,7 +161,34 @@ export function useConversation(
         const target = handoffFrom(exchange.assistant_message.tool_calls)
         if (target) setHandoffState({ id: conversationId, value: target })
       } catch (e: unknown) {
-        setErrorState({ id: conversationId, value: sendErrorMessage(e) })
+        if (turnMayStillRun(e)) {
+          // The browser or the gateway gave up; the server did not (#279). The
+          // turn is committed and still running, so follow it to its answer
+          // and never send it again.
+          const followed = await followTurn({
+            conversationId,
+            content,
+            after,
+            wake,
+            stopped: () => !mounted.current,
+          })
+          if (followed.kind === 'reply') {
+            const answer = followed.message
+            if (answer.incognito) {
+              setErrorState({ id: conversationId, value: INCOGNITO_LOST })
+            } else {
+              reply = answer.spoken ?? answer.content ?? ''
+              const target = handoffFrom(answer.tool_calls)
+              if (target) setHandoffState({ id: conversationId, value: target })
+            }
+          } else if (followed.kind === 'late') {
+            setErrorState({ id: conversationId, value: STILL_WORKING })
+          } else if (followed.kind === 'gone') {
+            setErrorState({ id: conversationId, value: sendErrorMessage(e) })
+          }
+        } else {
+          setErrorState({ id: conversationId, value: sendErrorMessage(e) })
+        }
       }
       // Success or not, the server is the source of truth for the thread
       // (on failure the user turn may or may not have been persisted).
@@ -148,6 +204,8 @@ export function useConversation(
     },
     [conversationId, onExchange],
   )
+
+  const turnEnded = useCallback(() => wake.current?.(), [])
 
   const note = useCallback(
     async (content: string): Promise<void> => {
@@ -202,5 +260,5 @@ export function useConversation(
     [conversationId, refresh],
   )
 
-  return { detail, loading, error, pendingText, handoff, send, liveWords, note, refresh, tap }
+  return { detail, loading, error, pendingText, handoff, send, liveWords, turnEnded, note, refresh, tap }
 }

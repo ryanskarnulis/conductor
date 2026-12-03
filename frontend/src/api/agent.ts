@@ -16,8 +16,13 @@ import type {
 
 // Posting a message runs the master loop synchronously: each iteration may
 // wrap a full subagent loop, and a cold model load is ~100 s before the first
-// token. Match the backend provider's own read timeout, not the 30 s default.
-const AGENT_RUN_TIMEOUT_MS = 300_000
+// token. The layers stack outward: the backend's own budgets are 300 s
+// (provider and delegate read timeouts), nginx waits 330 s for /api
+// (frontend/nginx.conf), and this browser ceiling is the outermost at 360 s,
+// so the server answers first. A turn that outlives all of them keeps running
+// and lands in the thread: the page follows it there (features/agent/
+// followTurn.ts) rather than reporting a failure.
+const AGENT_RUN_TIMEOUT_MS = 360_000
 
 /** The one timeline (#82), created on first use: every surface writes to it. */
 export async function getTimeline(): Promise<Timeline> {
