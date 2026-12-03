@@ -63,9 +63,13 @@ import { delegateAckText } from './voiceAck'
 const MemoryPanel = lazy(() => import('../memory/MemoryPanel'))
 const TimelineSearch = lazy(() => import('../timeline/TimelineSearch'))
 
-// Long enough for the send-off line to be read, short enough that it still
-// feels like one motion rather than a page that forgot to redirect.
+// A typed turn (or one with voice output off): long enough for the send-off
+// line to be read, short enough that it still feels like one motion rather
+// than a page that forgot to redirect.
 const HANDOFF_DELAY_MS = 1_200
+// A spoken turn goes once the reply has been heard (#280); this caps the wait
+// should playback stall.
+const HANDOFF_SPEECH_CAP_MS = 15_000
 // How often the incognito switch checks whether the quiet gap has passed.
 const INCOGNITO_CHECK_MS = 60_000
 
@@ -467,17 +471,30 @@ export function AgentPage() {
   // Voice-initiated turns speak the reply (typed turns never do), and are
   // tagged as voice on the timeline (#82).
   const voiceTurnRef = useRef(false)
+  // The latest spoken turn's reply: settles once it has been spoken (true) or
+  // there was nothing to speak (false). The handoff waits on it, so it must
+  // outlive the turn: the effect that reads it can run after `transcribed`
+  // has returned, or before the reply has even started playing.
+  const spokenRef = useRef<Promise<boolean> | null>(null)
   const ackedAppsRef = useRef(new Set<string>())
   const transcribed = async (text: string, heard?: Heard) => {
     voiceTurnRef.current = true
     ackedAppsRef.current = new Set()
+    let settle: (spoke: boolean) => void = () => {}
+    spokenRef.current = new Promise<boolean>((resolve) => {
+      settle = resolve
+    })
+    let spoke = false
     try {
       const reply = await say(text, 'voice', heard)
       if (reply && localStorage.getItem('agent-voice-output') !== 'off') {
-        void playText(reply)
+        spoke = true
+        // The handoff wants the reply heard, not merely started.
+        await playText(reply)
       }
     } finally {
       voiceTurnRef.current = false
+      settle(spoke)
     }
   }
   // The mic holds the callback it was given when the conversation started,
@@ -501,11 +518,33 @@ export function AgentPage() {
     }
   }, [activity])
 
-  // The handoff: when a turn ends in `open_<app>`, let the send-off land, then go.
+  // The handoff: when a turn ends in `open_<app>`, let the send-off land, then
+  // go. A spoken reply lands when it has been heard (#280; muting or talking
+  // over it ends playback, so the page then goes at once), with a cap should
+  // playback stall; anything else gets a beat to be read.
   useEffect(() => {
     if (!handoff) return
-    const timer = setTimeout(() => window.location.assign(handoff.url), HANDOFF_DELAY_MS)
-    return () => clearTimeout(timer)
+    const go = () => window.location.assign(handoff.url)
+    const spoken = spokenRef.current
+    if (spoken === null || localStorage.getItem('agent-voice-output') === 'off') {
+      const timer = setTimeout(go, HANDOFF_DELAY_MS)
+      return () => clearTimeout(timer)
+    }
+    let beat: ReturnType<typeof setTimeout> | undefined
+    let gone = false
+    const cap = setTimeout(go, HANDOFF_SPEECH_CAP_MS)
+    void spoken.then((spoke) => {
+      if (gone) return
+      clearTimeout(cap)
+      // Nothing was spoken after all (no reply, or voice went off): read it.
+      if (spoke) go()
+      else beat = setTimeout(go, HANDOFF_DELAY_MS)
+    })
+    return () => {
+      gone = true
+      clearTimeout(cap)
+      clearTimeout(beat)
+    }
   }, [handoff])
 
   // Keep the newest turn in view (guarded: jsdom has no scrollIntoView). A
@@ -573,6 +612,7 @@ export function AgentPage() {
     const content = draft.trim()
     if (content === '' || sending || activeId === null) return
     setDraft('')
+    spokenRef.current = null
     await say(content)
   }
   // A card's tap is the only way anything is approved (#251). One that
@@ -581,6 +621,7 @@ export function AgentPage() {
     if (sending || answering || activeId === null || tapped.length === 0) return
     setAnswering(true)
     setTapResults([])
+    spokenRef.current = null
     const resumes = said === 'yes' && resumesPlan(tapped) ? tapNote(tapped, option === undefined ? undefined : tapped[0].options[option]) : undefined
     void tap(
       tapped.map((card) => card.id),
