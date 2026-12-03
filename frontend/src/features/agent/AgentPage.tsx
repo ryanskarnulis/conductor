@@ -222,7 +222,7 @@ export function AgentPage() {
   const [startOpen, setStartOpen] = useState(false)
   const [threadName, setThreadName] = useState('')
 
-  const { detail, loading, error, pendingText, handoff, send, liveWords, note, refresh: refreshThread, tap } = useConversation(activeId)
+  const { detail, loading, error, pendingText, handoff, send, liveWords, turnEnded, note, refresh: refreshThread, tap } = useConversation(activeId)
   // A tap in flight: the cards wait for it.
   const [answering, setAnswering] = useState(false)
   // What the last tap came to: a card that didn't go through says why.
@@ -250,7 +250,14 @@ export function AgentPage() {
   // The turn that ended on a question keeps its stream, so its plan and card
   // stay on screen until the next turn: the answer resumes that same plan.
   const [held, setHeld] = useState<TurnStream | null>(null)
-  const onTurnEnded = useCallback((ended: TurnStream) => setHeld(ended.paused !== null ? ended : null), [])
+  const onTurnEnded = useCallback(
+    (ended: TurnStream) => {
+      setHeld(ended.paused !== null ? ended : null)
+      // A send the browser stopped waiting for reads its answer now (#279).
+      turnEnded()
+    },
+    [turnEnded],
+  )
   const live = useTurnActivity(activeId, sending, onTurnEnded)
   // Jobs the timeline started (#90): followed while no send is in flight,
   // each a card until its note lands in the thread.
