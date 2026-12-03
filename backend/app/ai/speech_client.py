@@ -13,12 +13,17 @@ best-effort parses. The httpx clients are injected in tests
 App-agnostic on purpose: everything domain-specific arrives as a
 `Vocabulary` (the STT prompt plus optional transcript/TTS text repairs), and
 settings stay in the host app, which builds the client from its own config.
+
+`voice_status` backs each app's `GET /api/voice/status` (speech#14): a cached
+health check of each server, so the page can grey the mic before anyone talks.
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -179,3 +184,111 @@ def create_speech_client(
         tts_client=tts_client,
         stt_language=stt_language,
     )
+
+
+# A page checks voice status on load, on focus and before listening, so a dead
+# or stuck server must answer fast: a short timeout, both servers at once.
+HEALTH_TIMEOUT = 1.5
+# Each server's answer, up or down, is reused this long, so a page's checks
+# never hammer the speech servers.
+HEALTH_TTL = 10.0
+
+# The reasons are shown to the person as they are (MicButton's title and tap).
+LISTEN_OFF = "Voice isn't set up here"
+LISTEN_DOWN = "Voice is down right now — try again in a bit"
+SPEAK_OFF = "Spoken replies aren't set up here"
+SPEAK_DOWN = "Spoken replies are down right now"
+
+
+class VoicePart(BaseModel):
+    """One half of voice: `ok`, or the `reason` it isn't."""
+
+    ok: bool
+    reason: str | None = None
+
+
+class VoiceStatus(BaseModel):
+    """The body of `GET /api/voice/status`: listening (STT) and speaking
+    (TTS), each up, down, or not set up."""
+
+    listen: VoicePart
+    speak: VoicePart
+
+
+def health_url(base_url: str) -> str:
+    """The server's root `/health` for an OpenAI-style base URL (`.../v1`)."""
+    root = base_url.rstrip("/")
+    if root.endswith("/v1"):
+        root = root.removesuffix("/v1")
+    return f"{root}/health"
+
+
+@dataclass
+class VoiceStatusChecker:
+    """Voice status from the servers' `GET /health`. Never raises: a timeout,
+    a refused connection or a non-2xx answer all mean down. Each server's
+    answer is cached for `ttl` seconds. `client` and `clock` are injected in
+    tests; without a client each check is a one-off `httpx.get`."""
+
+    client: httpx.Client | None = None
+    timeout: float = HEALTH_TIMEOUT
+    ttl: float = HEALTH_TTL
+    clock: Callable[[], float] = time.monotonic
+    _cache: dict[str, tuple[float, bool]] = field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+    )
+
+    def check(
+        self,
+        speech_base_url: str | None,
+        tts_base_url: str | None,
+    ) -> VoiceStatus:
+        """Status for an app's two settings. No `speech_base_url` means voice
+        is off altogether (the app builds no client, so speak is off too)."""
+        if not speech_base_url:
+            off = VoicePart(ok=False, reason=LISTEN_OFF)
+            return VoiceStatus(listen=off, speak=VoicePart(ok=False, reason=SPEAK_OFF))
+        urls = [health_url(speech_base_url)]
+        if tts_base_url:
+            urls.append(health_url(tts_base_url))
+        # At once, so two stuck servers cost one timeout, not two.
+        with ThreadPoolExecutor(max_workers=len(urls)) as pool:
+            up = list(pool.map(self._up, urls))
+        if up[0]:
+            listen = VoicePart(ok=True)
+        else:
+            listen = VoicePart(ok=False, reason=LISTEN_DOWN)
+        if not tts_base_url:
+            speak = VoicePart(ok=False, reason=SPEAK_OFF)
+        elif up[1]:
+            speak = VoicePart(ok=True)
+        else:
+            speak = VoicePart(ok=False, reason=SPEAK_DOWN)
+        return VoiceStatus(listen=listen, speak=speak)
+
+    def _up(self, url: str) -> bool:
+        now = self.clock()
+        cached = self._cache.get(url)
+        if cached is not None and now - cached[0] < self.ttl:
+            return cached[1]
+        try:
+            if self.client is not None:
+                response = self.client.get(url, timeout=self.timeout)
+            else:
+                response = httpx.get(url, timeout=self.timeout)
+            up = response.is_success
+        except (httpx.HTTPError, httpx.InvalidURL):
+            up = False
+        self._cache[url] = (now, up)
+        return up
+
+
+_checker = VoiceStatusChecker()
+
+
+def voice_status(speech_base_url: str | None, tts_base_url: str | None) -> VoiceStatus:
+    """What each app's `GET /api/voice/status` returns, from its
+    `SPEECH_BASE_URL` and `TTS_BASE_URL`: one process-wide cache."""
+    return _checker.check(speech_base_url, tts_base_url)

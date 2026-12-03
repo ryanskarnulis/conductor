@@ -107,3 +107,60 @@ export async function transcribe(
     clearTimeout(deadline)
   }
 }
+
+/** One half of voice in `GET /api/voice/status`: `reason` says why not, in
+ * words the mic shows as they are. */
+export interface VoicePart {
+  ok: boolean
+  reason: string | null
+}
+
+/** Whether voice can listen (STT) and speak (TTS) right now (speech#14). */
+export interface VoiceStatus {
+  listen: VoicePart
+  speak: VoicePart
+}
+
+/** Client deadline for one /api/voice/status request, in milliseconds: the
+ * backend's health checks give up after 1.5 s, and the mic tap waits on this. */
+const VOICE_STATUS_DEADLINE_MS = 3_000
+
+function voicePart(value: unknown): VoicePart | null {
+  const part = value as { ok?: unknown; reason?: unknown } | null
+  if (typeof part?.ok !== 'boolean') return null
+  return { ok: part.ok, reason: typeof part.reason === 'string' ? part.reason : null }
+}
+
+/**
+ * Ask the backend whether voice can listen and speak. Never rejects: null when
+ * it can't tell (a transport failure, a non-200, a body of the wrong shape, the
+ * deadline), and the vendored MicButton treats null as "keep the mic as it
+ * was", never as voice down.
+ */
+export async function voiceStatus(): Promise<VoiceStatus | null> {
+  const controller = new AbortController()
+  let expire = () => {}
+  const expired = new Promise<null>((resolve) => {
+    expire = () => resolve(null)
+  })
+  const deadline = setTimeout(() => {
+    controller.abort()
+    expire()
+  }, VOICE_STATUS_DEADLINE_MS)
+  try {
+    return await Promise.race([requestVoiceStatus(controller.signal), expired])
+  } catch {
+    return null
+  } finally {
+    clearTimeout(deadline)
+  }
+}
+
+async function requestVoiceStatus(signal: AbortSignal): Promise<VoiceStatus | null> {
+  const res = await fetch('/api/voice/status', { signal })
+  if (!res.ok) return null
+  const data = (await res.json()) as { listen?: unknown; speak?: unknown } | null
+  const listen = voicePart(data?.listen)
+  const speak = voicePart(data?.speak)
+  return listen && speak ? { listen, speak } : null
+}

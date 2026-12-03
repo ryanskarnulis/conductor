@@ -1,6 +1,6 @@
 // vendored voice module — canonical: speech/client/frontend/MicButton.tsx (agent-standard/voice.md); re-copy, never edit
 import { useEffect, useRef, useState } from 'react'
-import { transcribe, type TooLong } from './api'
+import { transcribe, voiceStatus, type TooLong, type VoiceStatus } from './api'
 import { audioIdle, stopPlayback, takeHeard, unlockAudio, type Heard } from './tts'
 import { createVad, type Vad } from './vad'
 import { ListeningIcon, MicIcon } from './icons'
@@ -63,6 +63,17 @@ const LABELS: Record<MicState, string> = {
 const UNSUPPORTED_INSECURE = 'Voice needs a secure (https) page'
 const UNSUPPORTED_BROWSER = "This browser can't record audio"
 
+// Why the mic is greyed when the app says voice can't listen (speech#14), for
+// a status without its own reason; the app's reasons are normally shown.
+const UNAVAILABLE = 'Voice is down right now — try again in a bit'
+// The hover note when listening works but spoken replies won't.
+const SPEAK_UNAVAILABLE = 'Spoken replies are down right now'
+
+// How long a status that said voice can listen is trusted by the tap's own
+// check. The app caches its health checks for the same 10 s, so asking again
+// sooner gets the same answer and only delays the mic.
+const STATUS_FRESH_MS = 10_000
+
 // A recording over the voice route's size cap (a 413, speech#17). Voice works;
 // this clip was just too big, so it is said plainly and hands-free carries on.
 const TOO_LONG = 'That recording was too long'
@@ -104,6 +115,16 @@ const ICONS: Record<MicState, React.ReactNode> = {
  * A recording over the voice route's size cap says "That recording was too
  * long" in the `mic-error` line; hands-free keeps listening and push-to-talk
  * goes back to idle, since voice itself is fine.
+ *
+ * Voice status (speech#14): the app's `voiceStatus()` is asked on mount, when
+ * the page is shown or focused again, after a failed transcription, and on
+ * the tap that starts listening (skipped while a "can listen" answer is under
+ * 10 s old) — never on a timer and never between utterances; an open
+ * conversation is never greyed. Can't listen (voice down or not set up): the
+ * idle mic is greyed (`mic-unavailable`) with the app's reason as its title,
+ * and a tap checks again, starting if voice is back. Can listen but can't
+ * speak: only the title gains a line. A status the app can't get (`null`)
+ * changes nothing. The unsupported browser state comes first.
  */
 export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: MicButtonProps) {
   const [micState, setMicState] = useState<MicState>('idle')
@@ -121,6 +142,12 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
   // session, not the component: a latch left held by an ended conversation
   // would silently swallow the next one's utterances (#508).
   const busyRef = useRef<number | null>(null)
+  // The app's last voice status (null: unknown, which greys nothing), when it
+  // last arrived, and the check in flight, shared by overlapping triggers.
+  const [status, setStatus] = useState<VoiceStatus | null>(null)
+  const statusRef = useRef<VoiceStatus | null>(null)
+  const statusAtRef = useRef(0)
+  const statusCheckRef = useRef<Promise<VoiceStatus | null> | null>(null)
 
   /**
    * Abandon any push-to-talk recording and release the microphone. Handlers
@@ -139,6 +166,35 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
     streamRef.current = null
   }
 
+  /** Ask the app whether voice can listen and speak. One request at a time;
+   * resolves null when the app can't tell, which clears any earlier answer. */
+  function checkStatus(): Promise<VoiceStatus | null> {
+    statusCheckRef.current ??= (async () => {
+      let next: VoiceStatus | null = null
+      try {
+        next = await voiceStatus()
+      } catch {
+        // The host's voiceStatus never rejects; if one does, it can't tell.
+      }
+      statusCheckRef.current = null
+      statusRef.current = next
+      statusAtRef.current = Date.now()
+      setStatus(next)
+      return next
+    })()
+    return statusCheckRef.current
+  }
+
+  /** The tap's check: reuse a fresh "can listen", otherwise ask (a greyed or
+   * unknown mic always asks, so a tap after voice comes back starts it). */
+  function statusBeforeListening(): Promise<VoiceStatus | null> {
+    const known = statusRef.current
+    if (known?.listen.ok && Date.now() - statusAtRef.current < STATUS_FRESH_MS) {
+      return Promise.resolve(known)
+    }
+    return checkStatus()
+  }
+
   useEffect(
     () => () => {
       sessionRef.current++
@@ -151,6 +207,22 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
   const supported =
     typeof MediaRecorder !== 'undefined' &&
     typeof navigator.mediaDevices?.getUserMedia === 'function'
+
+  useEffect(() => {
+    if (!supported) return
+    void checkStatus()
+    // Coming back to the page is when voice may have changed under it; there
+    // is no polling timer.
+    const recheck = () => {
+      if (document.visibilityState === 'visible') void checkStatus()
+    }
+    document.addEventListener('visibilitychange', recheck)
+    window.addEventListener('focus', recheck)
+    return () => {
+      document.removeEventListener('visibilitychange', recheck)
+      window.removeEventListener('focus', recheck)
+    }
+  }, [supported])
 
   if (!supported) {
     // Greyed, not hidden: a mic that is there on one device and gone on
@@ -203,6 +275,8 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
         // The speech service is down; auto-resuming would hammer it forever.
         endConversation()
         setError('Voice input is unavailable.')
+        // Grey the mic now if the app agrees voice is down.
+        void checkStatus()
         return
       }
       if (tooLong(text)) {
@@ -256,9 +330,16 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
     setMicState('starting')
     // Half-duplex across sessions too: a reply still playing — from a session
     // just ended, or a typed command — must finish before the mic opens, or
-    // the agent's own words get transcribed as the player's (#508).
-    await audioIdle()
+    // the agent's own words get transcribed as the player's (#508). The status
+    // check runs alongside, so it only costs time when nothing is playing.
+    const [known] = await Promise.all([statusBeforeListening(), audioIdle()])
     if (sessionRef.current !== session) return
+    if (known && !known.listen.ok) {
+      // Voice can't listen: back to the greyed mic, saying why.
+      setMicState('idle')
+      setError(known.listen.reason ?? UNAVAILABLE)
+      return
+    }
     const vad = await createVad({
       onSpeechStart: () => {
         if (sessionRef.current === session && busyRef.current === null) setMicState('capturing')
@@ -329,6 +410,7 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
       setMicState('idle')
       if (text === null) {
         setError('Voice input is unavailable.')
+        void checkStatus()
       } else if (tooLong(text)) {
         setError(TOO_LONG)
       } else if (text.trim()) {
@@ -355,13 +437,50 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
     else if (micState !== 'transcribing') endConversation()
   }
 
+  if (micState === 'idle' && status && !status.listen.ok) {
+    // Greyed like the unsupported mic, but a tap checks again and starts the
+    // conversation if voice is back (or says why not).
+    const reason = status.listen.reason ?? UNAVAILABLE
+    return (
+      <>
+        <button
+          type="button"
+          className="mic-button mic-unavailable"
+          aria-label="Voice input unavailable"
+          aria-disabled="true"
+          title={reason}
+          onClick={() => {
+            if (disabled) {
+              setError(reason)
+              return
+            }
+            unlockAudio()
+            void startConversation()
+          }}
+        >
+          <MicIcon />
+        </button>
+        {error && (
+          <p className="mic-error" role="alert">
+            {error}
+          </p>
+        )}
+      </>
+    )
+  }
+
+  // Listening works but replies won't be spoken: a line on the title, nothing
+  // else (a reply that fails still plays the failure cue).
+  const speakNote =
+    status?.listen.ok && !status.speak.ok ? (status.speak.reason ?? SPEAK_UNAVAILABLE) : null
+
   return (
     <>
       <button
         type="button"
         className={`mic-button mic-${micState}`}
         aria-label={LABELS[micState]}
-        title={LABELS[micState]}
+        title={speakNote ? `${LABELS[micState]}\n${speakNote}` : LABELS[micState]}
         onClick={toggle}
         disabled={micState === 'transcribing' || (disabled && micState === 'idle')}
       >

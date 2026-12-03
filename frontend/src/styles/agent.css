@@ -415,9 +415,11 @@ main.agent-page {
   cursor: default;
 }
 
-/* The browser can't record (plain-http page, no MediaRecorder): greyed but
-   still tappable — a tap says why in the .mic-error line (speech#10). */
-.mic-button.mic-unsupported {
+/* The browser can't record (plain-http page, no MediaRecorder), or voice is
+   down or not set up (speech#14): greyed but still tappable — a tap says why
+   in the .mic-error line (speech#10). */
+.mic-button.mic-unsupported,
+.mic-button.mic-unavailable {
   color: var(--text-muted);
   opacity: 0.5;
   cursor: help;

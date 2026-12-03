@@ -33,7 +33,7 @@ from starlette.requests import Request
 from starlette.types import Message, Receive
 
 from app.ai.speech import speech_client_from_settings
-from app.ai.speech_client import SpeechClient, SpeechError
+from app.ai.speech_client import SpeechClient, SpeechError, VoiceStatus, voice_status
 from app.api.rate_limit import rate_limit
 from app.config import get_settings
 
@@ -272,3 +272,18 @@ def speak(
         ) from exc
     logger.info("voice_spoken", text_length=len(request.text), audio_bytes=len(audio))
     return Response(content=audio, media_type="audio/mpeg")
+
+
+# Voice status lives on its own router: a page asks on load and on every focus,
+# so it must stay out of the transcribe/speak rate limit the router above
+# carries (agent-standard/voice.md). It is cheap — two cached health checks.
+status_router = APIRouter(prefix="/voice", tags=["voice"])
+
+
+@status_router.get("/status", response_model=VoiceStatus)
+def get_voice_status() -> VoiceStatus:
+    """Whether voice can listen (STT) and speak (TTS) right now, so the mic can
+    grey itself with a reason instead of failing on a tap. Always 200; never
+    raises (the client's checks catch their own failures)."""
+    settings = get_settings()
+    return voice_status(settings.speech_base_url, settings.tts_base_url)
