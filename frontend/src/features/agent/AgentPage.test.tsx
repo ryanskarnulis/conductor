@@ -18,6 +18,21 @@ vi.mock('../memory/memoryApi', () => ({
   forgetFact: vi.fn(),
 }))
 
+// Voice: the mic is a button that "says" a line, and playback is a promise
+// the test settles, so a spoken handoff can be driven without audio.
+const playText = vi.hoisted(() => vi.fn())
+vi.mock('../../voice/tts', async () => ({
+  ...(await vi.importActual<typeof import('../../voice/tts')>('../../voice/tts')),
+  playText,
+}))
+vi.mock('../../voice/MicButton', () => ({
+  MicButton: ({ onTranscript }: { onTranscript: (text: string) => void }) => (
+    <button type="button" onClick={() => onTranscript("let's play chess")}>
+      Say it
+    </button>
+  ),
+}))
+
 vi.mock('../../api/agent', () => ({
   // Side threads (#139): none open.
   listThreads: vi.fn(() => Promise.resolve([])),
@@ -626,6 +641,80 @@ describe('AgentPage', () => {
       } finally {
         vi.useRealTimers()
       }
+    })
+
+    describe('on a spoken turn', () => {
+      let finish: (outcome: string) => void
+
+      async function say(heardAloud = true) {
+        playText.mockImplementation(() => new Promise((resolve) => (finish = resolve)))
+        renderAt('/c/1')
+        await screen.findByText('Nothing is due today.')
+        mockPost.mockResolvedValue({
+          user_message: message({ id: 5, content: "let's play chess" }),
+          assistant_message: handoffTurn,
+        })
+        mockGet.mockResolvedValue({
+          ...detail,
+          messages: [...detail.messages, message({ id: 5, content: "let's play chess" }), handoffTurn],
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Say it' }))
+        if (heardAloud) await waitFor(() => expect(playText).toHaveBeenCalledWith("Board's up — go."))
+        else await screen.findByText("Board's up — go.")
+      }
+
+      it('waits for the reply to finish playing, past the usual delay', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        try {
+          await say()
+          await vi.advanceTimersByTimeAsync(10_000)
+          expect(assign).not.toHaveBeenCalled()
+
+          await act(async () => finish('ended'))
+          expect(assign).toHaveBeenCalledWith("http://127.0.0.1:8000/?intent=let%27s+play+chess")
+        } finally {
+          vi.useRealTimers()
+        }
+      })
+
+      it('goes at once when playback is cut short (muted, talked over)', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        try {
+          await say()
+          await act(async () => finish('interrupted'))
+          expect(assign).toHaveBeenCalledTimes(1)
+        } finally {
+          vi.useRealTimers()
+        }
+      })
+
+      it('goes at 15 s when playback stalls', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        try {
+          await say()
+          await vi.advanceTimersByTimeAsync(14_000)
+          expect(assign).not.toHaveBeenCalled()
+
+          await vi.advanceTimersByTimeAsync(1_000)
+          expect(assign).toHaveBeenCalledTimes(1)
+        } finally {
+          vi.useRealTimers()
+        }
+      })
+
+      it('keeps the short delay when spoken replies are off', async () => {
+        vi.useFakeTimers({ shouldAdvanceTime: true })
+        try {
+          localStorage.setItem('agent-voice-output', 'off')
+          await say(false)
+          await vi.advanceTimersByTimeAsync(1_200)
+          expect(playText).not.toHaveBeenCalled()
+          expect(assign).toHaveBeenCalledTimes(1)
+        } finally {
+          localStorage.removeItem('agent-voice-output')
+          vi.useRealTimers()
+        }
+      })
     })
 
     it('does not navigate when merely reopening the conversation later', async () => {
