@@ -28,7 +28,8 @@ export function apiUrl(path: string): string {
 const DEFAULT_TIMEOUT_MS = 30_000
 
 export interface ApiOptions extends RequestInit {
-  timeoutMs?: number
+  /** `null`: no deadline, the request waits as long as the backend takes. */
+  timeoutMs?: number | null
 }
 
 export async function apiClient(
@@ -37,12 +38,12 @@ export async function apiClient(
 ): Promise<Response> {
   const { timeoutMs = DEFAULT_TIMEOUT_MS, ...init } = options ?? {}
   // A caller-provided signal wins (it already owns cancellation).
-  const signal = init.signal ?? AbortSignal.timeout(timeoutMs)
+  const signal = init.signal ?? (timeoutMs === null ? undefined : AbortSignal.timeout(timeoutMs))
   let response: Response
   try {
     response = await fetch(`${BASE_URL}${path}`, { ...init, signal })
   } catch (e: unknown) {
-    if (e instanceof DOMException && e.name === 'TimeoutError') {
+    if (timeoutMs !== null && e instanceof DOMException && e.name === 'TimeoutError') {
       throw new ApiTimeoutError(timeoutMs)
     }
     throw e

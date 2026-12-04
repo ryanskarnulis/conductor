@@ -1,0 +1,27 @@
+# qwen4-35b-a3b-nothink: Qwen4-35B-A3B with thinking off in every turn role,
+# the comparison arm for qwen4-35b-a3b (same weights; ../llama-swap/config.yaml's
+# entry of this name serves Qwen4's non-thinking sampling, presence_penalty 1.5
+# included). Caps are the whole context window. The think lane still thinks:
+# that is what it is for.
+thinking_kwarg = "enable_thinking"
+effort_kwarg = "reasoning_effort"
+
+# Qwen4's published non-thinking sampling.
+[sampling]
+temperature = 0.7
+top_p = 0.8
+top_k = 20
+
+[phases.planner]
+max_tokens = 131072
+
+[phases.narrator]
+max_tokens = 131072
+
+[phases.speaker]
+max_tokens = 131072
+
+[phases.think]
+max_tokens = 131072
+thinking = true
+effort = "xhigh"

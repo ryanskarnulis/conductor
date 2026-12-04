@@ -82,11 +82,13 @@ SPEC = ProfileSpec(
         SPEAKER: PhaseSettings(max_tokens=DEFAULT_MAX_TOKENS),
         THINK: PhaseSettings(max_tokens=DEFAULT_THINK_MAX_TOKENS, thinking=True),
     },
+    # `thinking` and `effort` (2026-12-04): a model may think in any role, at
+    # the level its template reads under `effort_kwarg`.
     phase_keys={
-        PLANNER: ("temperature",),
-        NARRATOR: ("temperature",),
-        SPEAKER: ("temperature",),
-        THINK: ("thinking",),
+        PLANNER: ("temperature", "thinking", "effort"),
+        NARRATOR: ("temperature", "thinking", "effort"),
+        SPEAKER: ("temperature", "thinking", "effort"),
+        THINK: ("thinking", "effort"),
     },
 )
 

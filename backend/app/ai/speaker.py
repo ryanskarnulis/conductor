@@ -41,7 +41,9 @@ from app.ai.provider import ChatResult
 
 logger = structlog.get_logger(__name__)
 
-MAX_TOKENS = 300
+# No cap of the speaker's own (2026-12-04): the profile's speaker phase
+# governs (a call's cap is min(this, the phase's)).
+MAX_TOKENS = 131_072
 
 DECLINE = "I can't do that one: nothing I run handles it."
 KNOWLEDGE_LABEL = "From general knowledge, not looked up:"

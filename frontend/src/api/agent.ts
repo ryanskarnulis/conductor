@@ -14,15 +14,9 @@ import type {
   WaitingCard,
 } from '../types/agent'
 
-// Posting a message runs the master loop synchronously: each iteration may
-// wrap a full subagent loop, and a cold model load is ~100 s before the first
-// token. The layers stack outward: the backend's own budgets are 300 s
-// (provider and delegate read timeouts), nginx waits 330 s for /api
-// (frontend/nginx.conf), and this browser ceiling is the outermost at 360 s,
-// so the server answers first. A turn that outlives all of them keeps running
-// and lands in the thread: the page follows it there (features/agent/
-// followTurn.ts) rather than reporting a failure.
-const AGENT_RUN_TIMEOUT_MS = 360_000
+// Posting a message runs a turn on the local model, and nothing limits how
+// long that takes (2026-12-04): no browser abort, no nginx or backend ceiling.
+const AGENT_RUN_TIMEOUT_MS = null
 
 /** The one timeline (#82), created on first use: every surface writes to it. */
 export async function getTimeline(): Promise<Timeline> {

@@ -46,14 +46,14 @@ _SCHEMA = (
 PLANNER = (
     b'{"model":"gemma-4-12b",'
     + _HEAD
-    + b'"chat_template_kwargs":{"enable_thinking":false},"max_tokens":1500,'
+    + b'"chat_template_kwargs":{"enable_thinking":false},"max_tokens":2048,'
     + _SCHEMA
     + b"}"
 )
 NARRATOR = (
     b'{"model":"gemma-4-12b",'
     + _HEAD
-    + b'"chat_template_kwargs":{"enable_thinking":false},"max_tokens":300}'
+    + b'"chat_template_kwargs":{"enable_thinking":false},"max_tokens":2048}'
 )
 THINK = (
     b'{"model":"gemma-4-26b-a4b",'

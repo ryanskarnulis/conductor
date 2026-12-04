@@ -109,10 +109,8 @@ def test_the_configured_default_models_have_profiles(setting: str) -> None:
         "[sampling]\ntop_p = 1.5\n",  # out of range
         "thinking_kwarg = true\n",  # wrong type
         "[phases.planner]\nmax_tokens = 0\n",
-        # No turn role thinks, and the think call samples at [sampling]'s: a
-        # key the code would not read is an error, never ignored.
-        "[phases.planner]\nthinking = true\n",
-        "[phases.narrator]\nthinking = true\n",
+        # The think call samples at [sampling]'s: a key the code would not
+        # read is an error, never ignored.
         "[phases.speaker]\nthinking_budget = 100\n",
         "[phases.think]\ntemperature = 0.3\n",
         "sampling = 3\n",  # a table that is not one

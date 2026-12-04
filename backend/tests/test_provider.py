@@ -286,6 +286,23 @@ def test_a_profile_names_its_own_thinking_key() -> None:
     assert sent["chat_template_kwargs"] == {"thinking": True}
 
 
+def test_a_role_the_profile_says_thinks_thinks_at_its_level() -> None:
+    requests: list[httpx.Request] = []
+    provider = _profiled(
+        'thinking_kwarg = "enable_thinking"\neffort_kwarg = "reasoning_effort"\n'
+        '[phases.planner]\nthinking = true\neffort = "xhigh"\n',
+        requests,
+    )
+    assert _sent(provider, requests, role="planner")["chat_template_kwargs"] == {
+        "enable_thinking": True,
+        "reasoning_effort": "xhigh",
+    }
+    # A role the profile leaves alone does not think.
+    assert _sent(provider, requests, role="narrator")["chat_template_kwargs"] == {
+        "enable_thinking": False
+    }
+
+
 def test_the_provider_loads_its_model_s_profile_by_name() -> None:
     provider, _ = _provider(_ok({"content": "ok"}))
     assert provider.profile is load_profile("gemma-4-12b")
