@@ -89,7 +89,9 @@ IDEMPOTENCY_HEADER = "Idempotency-Key"
 # call, once, with no model turn.
 CONFIRM_HEADER = "Confirm-Token"
 
-_DEFAULT_READ_TIMEOUT = 300.0
+# No read limit: a delegated turn runs the app's model, which takes as long as
+# it needs (2026-12-04). Cancel and delete still read short: they run no model.
+_DEFAULT_READ_TIMEOUT: float | None = None
 _DEFAULT_CONNECT_TIMEOUT = 5.0
 # A cancel never blocks app-side, so it never waits like a message does.
 _CANCEL_TIMEOUT = 5.0
@@ -437,7 +439,7 @@ class DelegateClient:
         base_url: str,
         *,
         actor: str = CONDUCTOR_ACTOR,
-        read_timeout: float = _DEFAULT_READ_TIMEOUT,
+        read_timeout: float | None = _DEFAULT_READ_TIMEOUT,
         connect_timeout: float = _DEFAULT_CONNECT_TIMEOUT,
         client: httpx.Client | None = None,
     ) -> None:

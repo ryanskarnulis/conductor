@@ -85,8 +85,9 @@ Path = Literal[
     "fallback",  # the narrator failed: the code-built record reply
 ]
 
-# The narrator's completion cap: two or three sentences, with room to spare.
-MAX_TOKENS = 300
+# No cap of the narrator's own (2026-12-04): the model profile's narrator
+# phase governs. A call's cap is min(this, the phase's), so this is the window.
+MAX_TOKENS = 131_072
 
 # An entry that touched more than this many titled things is named by count
 # (a list read of twenty tasks is "20 tasks", not twenty names).

@@ -1,0 +1,40 @@
+# qwen4-35b-a3b: Qwen4-35B-A3B, thinking (Dec 2026 candidate to be the one
+# model for the whole fleet). Served by ../llama-swap/config.yaml's entry of
+# the same name: UD-Q4_K_XL, -ncmoe 33 + embedded MTP, ~44 tok/s, one slot,
+# -c 131072; server defaults are Qwen4's thinking sampling (min_p 0,
+# presence_penalty 0).
+#
+# Accuracy over speed: every role thinks, at the template's highest level,
+# and every cap is the whole context window (the server stops a reply when
+# the window is full). Starting values: replace each with what an eval
+# measures, and say so.
+thinking_kwarg = "enable_thinking"
+# Qwen4's template reads `reasoning_effort`: xhigh, high (its default), low,
+# or off.
+effort_kwarg = "reasoning_effort"
+
+# Qwen4's published thinking sampling.
+[sampling]
+temperature = 1.0
+top_p = 0.95
+top_k = 20
+
+[phases.planner]
+max_tokens = 131072
+thinking = true
+effort = "xhigh"
+
+[phases.narrator]
+max_tokens = 131072
+thinking = true
+effort = "xhigh"
+
+[phases.speaker]
+max_tokens = 131072
+thinking = true
+effort = "xhigh"
+
+[phases.think]
+max_tokens = 131072
+thinking = true
+effort = "xhigh"

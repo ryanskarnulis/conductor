@@ -272,11 +272,12 @@ def test_non_json_body_raises_protocol_error() -> None:
 
 
 def test_default_client_timeouts_follow_the_latency_profile() -> None:
-    # A long read timeout (cold model load ~100s) but a short connect timeout.
+    # No read limit (a delegated turn runs a model, 2026-12-04) but a short
+    # connect timeout.
     client = DelegateClient(_BASE)
     try:
         timeout = client._client.timeout
-        assert timeout.read == 300.0
+        assert timeout.read is None
         assert timeout.connect == 5.0
     finally:
         client.close()

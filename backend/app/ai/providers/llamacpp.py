@@ -88,7 +88,7 @@ class LlamaCppProvider:
         base_url: str,
         model: str,
         *,
-        timeout_seconds: float = 300.0,
+        timeout_seconds: float | None = None,
         client: httpx.Client | None = None,
         capture: ContextCapture | None = None,
         profile: ModelProfile | None = None,
@@ -157,18 +157,23 @@ class LlamaCppProvider:
         sampled and capped as ``role``'s phase of the profile (#150): its own
         temperature if it has one, and never more than its ``max_tokens``."""
         temperature: float | int | None = None
+        effort: str | None = None
         if role is not None:
             phase = self._profile.phase(role)
             temperature = phase.temperature
             max_tokens = (
                 phase.max_tokens if max_tokens is None else min(max_tokens, phase.max_tokens)
             )
+            # A role the profile says thinks always thinks, at its level.
+            enable_thinking = enable_thinking or phase.thinking
+            effort = phase.effort
         payload = self._payload(
             messages,
             tools=tools,
             enable_thinking=enable_thinking,
             max_tokens=max_tokens,
             temperature=temperature,
+            effort=effort,
         )
         if response_format is not None:
             payload["response_format"] = response_format
@@ -198,6 +203,7 @@ class LlamaCppProvider:
         enable_thinking: bool,
         max_tokens: int | None,
         temperature: float | int | None,
+        effort: str | None = None,
     ) -> dict[str, Any]:
         # The profile's sampling: only the keys it sets, so an absent one is
         # the server's default. A role's own temperature goes where the
@@ -216,7 +222,10 @@ class LlamaCppProvider:
         kwarg = self._profile.thinking_kwarg
         if kwarg:
             # A model with no thinking toggle gets no template kwargs at all.
-            payload["chat_template_kwargs"] = {kwarg: enable_thinking}
+            template_kwargs: dict[str, Any] = {kwarg: enable_thinking}
+            if enable_thinking and effort is not None and self._profile.effort_kwarg:
+                template_kwargs[self._profile.effort_kwarg] = effort
+            payload["chat_template_kwargs"] = template_kwargs
         if max_tokens is not None:
             payload["max_tokens"] = max_tokens
         if tools:

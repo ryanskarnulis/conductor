@@ -432,7 +432,8 @@ def test_every_model_call_is_captured_byte_for_byte(
     assert first["error"] == ""
     assert first["template"] == {"prompt": "<rendered prompt>"}
     request = json.loads(first["request"])
-    assert request["max_tokens"] == compiler.MAX_TOKENS
+    # The profile's planner cap: the compiler has none of its own (2026-12-04).
+    assert request["max_tokens"] == 2048
     assert request["response_format"]["json_schema"]["name"] == "plan"
     assert "tools" not in request  # no loop: the planner is offered no tools
     assert request["messages"][-1] == {

@@ -34,8 +34,9 @@ from app.fleet.manifests import Fleet
 
 logger = structlog.get_logger(__name__)
 
-# Room for a dozen steps of JSON with long requests.
-MAX_TOKENS = 1500
+# No cap of the compiler's own (2026-12-04): the profile's planner phase
+# governs (a call's cap is min(this, the phase's)).
+MAX_TOKENS = 131_072
 
 # A model call: messages, a completion cap and a response format in, one turn out.
 PlannerChat = Callable[[list[dict[str, Any]], int, dict[str, Any]], ChatResult]

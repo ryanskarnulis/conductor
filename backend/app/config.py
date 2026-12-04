@@ -83,9 +83,9 @@ class Settings(BaseSettings):
     # the model; a model with no file runs on the server's sampling).
     llamacpp_base_url: str = "http://127.0.0.1:8200/v1"
     llamacpp_model: str = "gemma-4-12b"
-    # One generous read timeout: a cold model load through llama-swap is ~100s
-    # before the first byte; warm calls never approach it.
-    llamacpp_timeout_seconds: float = 300.0
+    # No read timeout by default: a call takes as long as the model needs
+    # (2026-12-04, no time limit on a model anywhere).
+    llamacpp_timeout_seconds: float | None = None
 
     # STANDARD.md §3's completion cap for a call that names none (each prompt
     # names its own, under the model profile's per-role cap). A plan's length
@@ -113,10 +113,11 @@ class Settings(BaseSettings):
     # The escalation lane (#78, app/ai/think.py): a plan's `think` step runs
     # as a background job on this model (thinking on, json_schema), and its
     # proposal waits for the person's yes. Off: a `think` step is not run and
-    # code says so (#75). The timeout covers a long thought plus a model swap.
+    # code says so (#75). No timeout by default: a thought takes as long as it
+    # takes (2026-12-04).
     conductor_think: bool = True
     conductor_think_model: str = "gemma-4-26b-a4b"
-    conductor_think_timeout_seconds: float = 600.0
+    conductor_think_timeout_seconds: float | None = None
     # Diagnostics (#62), both off by default. One JSONL record per turn
     # (app/ai/trace.py), and the exact bytes of every model call
     # (app/ai/context_capture.py; heavy, a debugging switch).
