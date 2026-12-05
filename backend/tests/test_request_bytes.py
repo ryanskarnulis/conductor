@@ -37,28 +37,23 @@ _FORMAT: dict[str, Any] = {
 _HEAD = (
     b'"messages":[{"role":"system","content":"You plan."},'
     b'{"role":"user","content":"add a task to pay rent"}],'
-    b'"temperature":1.0,"top_p":0.95,"top_k":64,'
+    b'"temperature":1.0,"top_p":0.95,"top_k":20,'
 )
 _SCHEMA = (
     b'"response_format":{"type":"json_schema","json_schema":'
     b'{"name":"plan","strict":true,"schema":{"type":"object"}}}'
 )
+# qwen4-35b-a3b since 2026-12-05: every role thinks at xhigh, uncapped.
+_THINKING = b'"chat_template_kwargs":{"enable_thinking":true,"reasoning_effort":"xhigh"},'
 PLANNER = (
-    b'{"model":"gemma-4-12b",'
-    + _HEAD
-    + b'"chat_template_kwargs":{"enable_thinking":false},"max_tokens":2048,'
-    + _SCHEMA
-    + b"}"
+    b'{"model":"qwen4-35b-a3b",' + _HEAD + _THINKING + b'"max_tokens":131072,' + _SCHEMA + b"}"
 )
-NARRATOR = (
-    b'{"model":"gemma-4-12b",'
-    + _HEAD
-    + b'"chat_template_kwargs":{"enable_thinking":false},"max_tokens":2048}'
-)
+NARRATOR = b'{"model":"qwen4-35b-a3b",' + _HEAD + _THINKING + b'"max_tokens":131072}'
 THINK = (
-    b'{"model":"gemma-4-26b-a4b",'
+    b'{"model":"qwen4-35b-a3b",'
     + _HEAD
-    + b'"chat_template_kwargs":{"enable_thinking":true},"max_tokens":6000,'
+    + _THINKING
+    + b'"max_tokens":131072,'
     + _SCHEMA.replace(b'"name":"plan"', b'"name":"proposal"')
     + b',"stream":true}'
 )

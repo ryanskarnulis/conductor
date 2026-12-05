@@ -428,7 +428,7 @@ def test_only_a_request_the_planner_could_not_shape_is_worth_a_think() -> None:
 # --- the proposal ----------------------------------------------------------------------------
 
 
-def test_the_26b_thinks_under_json_schema_and_its_proposal_posts_untried(
+def test_the_think_model_thinks_under_json_schema_and_its_proposal_posts_untried(
     run_with: Any,
     world: World,
     fleet: Fleet,
@@ -441,7 +441,10 @@ def test_the_26b_thinks_under_json_schema_and_its_proposal_posts_untried(
     assert watcher.sweep(force=True) == 1
     request = provider.requests[0]
     assert request["enable_thinking"] is True
-    assert request["max_tokens"] == load_profile("gemma-4-26b-a4b").phase("think").max_tokens
+    assert (
+        request["max_tokens"]
+        == load_profile(get_settings().conductor_think_model).phase("think").max_tokens
+    )
     assert request["response_format"]["json_schema"]["name"] == "proposal"
     assert request["messages"][0]["content"] == think.system_prompt(fleet)
     assert f"The problem: {WEEK}" in request["messages"][1]["content"]

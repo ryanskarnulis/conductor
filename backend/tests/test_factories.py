@@ -72,7 +72,7 @@ def test_every_role_samples_the_model_profile_unless_the_planner_is_set(
     monkeypatch.delenv("CONDUCTOR_PLANNER_TEMPERATURE", raising=False)
     get_settings.cache_clear()
     try:
-        shipped = load_profile("gemma-4-12b")
+        shipped = load_profile("qwen4-35b-a3b")
         assert profile_from_settings() is shipped
         assert {shipped.temperature_for(role) for role in ("planner", "narrator", "speaker")} == {
             1.0
@@ -85,7 +85,7 @@ def test_every_role_samples_the_model_profile_unless_the_planner_is_set(
         assert profile.phase("narrator") == shipped.phase("narrator")
         assert profile.phase("speaker") == shipped.phase("speaker")
         # The override is this provider's, never the cached file's.
-        assert load_profile("gemma-4-12b").phase("planner").temperature is None
+        assert load_profile("qwen4-35b-a3b").phase("planner").temperature is None
     finally:
         get_settings.cache_clear()
 

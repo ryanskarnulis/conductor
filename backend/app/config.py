@@ -82,7 +82,7 @@ class Settings(BaseSettings):
     # model knowledge live in the model's profile (app/ai/profiles/, named for
     # the model; a model with no file runs on the server's sampling).
     llamacpp_base_url: str = "http://127.0.0.1:8200/v1"
-    llamacpp_model: str = "gemma-4-12b"
+    llamacpp_model: str = "qwen4-35b-a3b"
     # No read timeout by default: a call takes as long as the model needs
     # (2026-12-04, no time limit on a model anywhere).
     llamacpp_timeout_seconds: float | None = None
@@ -116,7 +116,7 @@ class Settings(BaseSettings):
     # code says so (#75). No timeout by default: a thought takes as long as it
     # takes (2026-12-04).
     conductor_think: bool = True
-    conductor_think_model: str = "gemma-4-26b-a4b"
+    conductor_think_model: str = "qwen4-35b-a3b"
     conductor_think_timeout_seconds: float | None = None
     # Diagnostics (#62), both off by default. One JSONL record per turn
     # (app/ai/trace.py), and the exact bytes of every model call
