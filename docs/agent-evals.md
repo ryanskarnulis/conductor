@@ -2872,3 +2872,50 @@ runs its held check. Fleet smoke, n=5, this branch against PCC `d02769b` and
 music#123: S15 4/5, S15p 4/5 (main 5/5, 4/5). No music call passed the album
 to skip as the pick. Both misses are the planner's: a `recall` filled `{s1}`
 with Honey and asked music to "download the album I just mentioned".
+
+## Qwen4-35B-A3B, both suites (2026-12-04, a candidate, not shipped)
+
+Every role thinking at `xhigh` (the planner, interpreter, narrator and think
+lane), no time limit anywhere (#287), its own sampling, prompts and cases
+unchanged from the 12B's.
+
+Plan-level evals (n=20, 4 h 34 m), score and first try, against the 12B's
+last gate above (#251):
+
+| group | floor | qwen4 | gemma-4-12b |
+|---|---|---|---|
+| golden | 0.8 | 439, 433 /440 | 400, 400 /420 |
+| cross | 0.8 | 157, 156 /160 | 154, 101 |
+| ref | 0.85 | **101, 94 /140** | 139, 139 |
+| control | 0.8 | 166, 126 /180 | 180, 136 |
+| cards | 0.8 | 116, 116 /120 | 118, 100 |
+| memory | 0.8 | 318, 318 /320 | 309, 302 |
+| knowledge | 0.65 | 60, 59 /60 | 60, 60 |
+| hard | 0.5 | 20, 19 /20 | 20, 20 |
+| self | 0.55 | 100, 100 /100 | 98, 98 |
+| mixed | 0.85 | 200, 183 /200 | 198, 178 |
+| long | 0.7 | 152, 152 /160 | 160, 151 |
+| stale | 0.8 | 100, 100 /100 | 100, 100 |
+
+- `golden` includes `chess-analysis`, which the 12B scores 0/20.
+- **`ref` is the only red group.** `s7-dennis` 0/20: it never turns the
+  misheard "dennis" into the dentist. `ref-ambiguous` 12/20 and
+  `group-named-ones` 14/20: it asks before a destructive or two-way read
+  where a case wants the app to get the words.
+- **`control`:** `cancel-nothing-running` 7/20. With nothing running, it
+  asks what to cancel instead of planning `cancel`.
+- `long-mixed-dentist` 12/20 is `long`'s only miss.
+
+Session evals (`CONDUCTOR_AGENT_EVALS=1 CONDUCTOR_FRONTIER_EVALS=1`):
+**127 of 128** in 2 h 21 m, infra 0/12, claims backed 244/250 (98%).
+
+- **Gate:** 15 of 16 at 5/5 or `UNDECIDED`. The one red: **S6** 2/5. It
+  said "'Odessa' by Caribou's in the library, filed under unsorted", and the
+  song was in no folder. T1 15/20 (`UNDECIDED`): "'garage shelves' already
+  has that call logged" read as a `create` claim with no receipt.
+- **Frontier (measured):** S15 and S15p 2/5: it queued Honey and created the
+  sort task though music could not say which album. S14 and Q5 2/5: the
+  think lane's plan came back as a note, not the card the scenario waits
+  for. R6 2/5: it reported a mangled task title honestly, and the week's
+  list it gave lacked "groceries". Everything else was 4/5 or 5/5.
+- Turns took about 30-90 s with every role thinking.
