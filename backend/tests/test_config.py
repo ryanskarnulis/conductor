@@ -37,7 +37,7 @@ def test_llm_and_turn_settings_defaults(monkeypatch: pytest.MonkeyPatch, tmp_pat
     settings = Settings()
 
     assert settings.llamacpp_base_url == "http://127.0.0.1:8200/v1"
-    assert settings.llamacpp_model == "gemma-4-12b"
+    assert settings.llamacpp_model == "qwen4-35b-a3b"
     assert settings.llamacpp_timeout_seconds is None  # no limit (2026-12-04)
     assert settings.conductor_max_tokens == 2048
 

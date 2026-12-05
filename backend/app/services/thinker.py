@@ -272,6 +272,9 @@ class Thinker:
                     enable_thinking=phase.thinking,
                     max_tokens=phase.max_tokens,
                     response_format=think.response_format(self._fleet),
+                    # The role carries the phase's level too (Qwen4: xhigh),
+                    # which enable_thinking alone never sent.
+                    role="think",
                 )
             except BaseException as exc:
                 box["error"] = exc

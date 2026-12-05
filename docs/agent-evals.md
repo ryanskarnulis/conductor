@@ -2875,9 +2875,10 @@ with Honey and asked music to "download the album I just mentioned".
 
 ## Qwen4-35B-A3B, both suites (2026-12-04, a candidate, not shipped)
 
-Every role thinking at `xhigh` (the planner, interpreter, narrator and think
-lane), no time limit anywhere (#287), its own sampling, prompts and cases
-unchanged from the 12B's.
+Every role thinking at `xhigh`, no time limit anywhere (#287), its own
+sampling, prompts and cases unchanged from the 12B's. The think lane was
+**not** Qwen4 in these runs: `conductor_think_model` still defaulted to
+gemma-4-26b-a4b (16 calls), and the thinker sent no effort level.
 
 Plan-level evals (n=20, 4 h 34 m), score and first try, against the 12B's
 last gate above (#251):
@@ -2916,6 +2917,10 @@ Session evals (`CONDUCTOR_AGENT_EVALS=1 CONDUCTOR_FRONTIER_EVALS=1`):
 - **Frontier (measured):** S15 and S15p 2/5: it queued Honey and created the
   sort task though music could not say which album. S14 and Q5 2/5: the
   think lane's plan came back as a note, not the card the scenario waits
-  for. R6 2/5: it reported a mangled task title honestly, and the week's
+  for, and those calls were the 26B's (see above). R6 2/5: it reported a mangled task title honestly, and the week's
   list it gave lacked "groceries". Everything else was 4/5 or 5/5.
 - Turns took about 30-90 s with every role thinking.
+
+**Qwen4 is the default since 2026-12-05**, for every role and the think lane
+(`llamacpp_model`, `conductor_think_model`). The think call now passes its
+role, so the `think` phase's level goes out (`reasoning_effort: xhigh`).

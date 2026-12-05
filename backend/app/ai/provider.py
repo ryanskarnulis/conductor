@@ -32,9 +32,10 @@ from app.ai.agentkit.chat import (
 )
 
 # The roles a call can sample as (#150): each is a phase of the model's
-# profile (``app/ai/model_profile.py``). The ``think`` lane's call takes no
-# role: it runs on its own provider, at its own model's sampling.
-SamplingRole = Literal["planner", "narrator", "speaker"]
+# profile (``app/ai/model_profile.py``). The ``think`` lane's call runs on its
+# own provider, at its own model's sampling, and takes the ``think`` role so
+# its phase's level is sent.
+SamplingRole = Literal["planner", "narrator", "speaker", "think"]
 
 
 class ChatProvider(Protocol):
