@@ -115,6 +115,8 @@ class Settings(BaseSettings):
     # proposal waits for the person's yes. Off: a `think` step is not run and
     # code says so (#75). No timeout by default: a thought takes as long as it
     # takes (2026-12-04).
+    # The thinker runs inside the job watcher, so with the watcher off the lane
+    # is off too (#294): read `thinking`, never this switch alone.
     conductor_think: bool = True
     conductor_think_model: str = "qwen4-35b-a3b"
     conductor_think_timeout_seconds: float | None = None
@@ -180,6 +182,14 @@ class Settings(BaseSettings):
     # FLEET_UPSTREAM_HOST=host.docker.internal so the container reaches apps
     # bound on the host.
     fleet_upstream_host: str = ""
+
+    @property
+    def thinking(self) -> bool:
+        """Whether a think is filed (#78): the lane is on and the job watcher
+        that hands think jobs to the thinker runs (#294). With the watcher off
+        nothing would ever run one, so code says the lane is off instead of
+        promising an answer that never comes. The one switch every reader uses."""
+        return self.conductor_think and self.conductor_job_watcher
 
 
 @lru_cache

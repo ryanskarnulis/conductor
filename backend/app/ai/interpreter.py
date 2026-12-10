@@ -47,8 +47,9 @@ it runs, across apps (#72):
   (:mod:`app.ai.think`, run by :mod:`app.services.thinker`) with what its
   ``inputs`` found; code replies at once. The plan ends at the think (#75):
   steps after it are not run, and said. Its proposal posts later as the
-  job's note and waits like a gate. With the lane off (``CONDUCTOR_THINK``)
-  the think is not run and code says so.
+  job's note and waits like a gate. With the lane off (``CONDUCTOR_THINK``, or
+  ``CONDUCTOR_JOB_WATCHER`` that runs it, #294) the think is not run and code
+  says so.
 - The direct answers (:mod:`app.ai.speaker`), ``self`` from the ledger.
 
 Independent reads (:func:`plans.reads_only`: asks to different apps, phrased
@@ -734,7 +735,7 @@ class Interpreter:
         request together. Nothing runs and nothing is guessed."""
         question = clarifying(compiled.raw)
         if question is None and not waiting and not answering(compiled.raw):
-            if get_settings().conductor_think and not _stopped(state.stop):
+            if get_settings().thinking and not _stopped(state.stop):
                 return self._think_unplanned(state, compiled)
         path = "code:clarify" if question else "code:unplanned"
         logger.info("plan_unplanned", problems=compiled.problems, clarify=question is not None)
@@ -1348,7 +1349,7 @@ class Interpreter:
         the think is not run either, and code says so. ``lead`` opens the reply
         and ``why`` the plan's note when code filed the think itself (#146)."""
         record = think.record(step, state.found, values)
-        off = not get_settings().conductor_think
+        off = not get_settings().thinking
         if off:
             record = ToolCallRecord(
                 tool=record.tool,

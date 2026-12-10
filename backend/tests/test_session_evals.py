@@ -138,7 +138,7 @@ def _watching(
     person waits (time has passed)."""
     thinker = (
         Thinker(session_factory, app.state.fleet, provider=think_provider)
-        if think_provider is not None and get_settings().conductor_think
+        if think_provider is not None and get_settings().thinking
         else None
     )
     watcher = JobWatcher(

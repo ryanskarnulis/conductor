@@ -456,8 +456,9 @@ regenerate. Components live in `src/design/` (`cd-` classes in
   A new ask to an app with a running job, when the words narrow it ("just
   the first ten"), gets one repair to an amend (`plan.narrows_job`, #160).
 - **`think` is a background job on the local 26B** (#78, `app/ai/think.py`,
-  `app/services/thinker.py`; `CONDUCTOR_THINK` off: the think isn't run and
-  code says so). Code files one too when no plan could be assembled at all
+  `app/services/thinker.py`; `CONDUCTOR_THINK` off, or `CONDUCTOR_JOB_WATCHER`
+  off since the watcher runs the thinker (#294, `Settings.thinking`): the
+  think isn't run and code says so). Code files one too when no plan could be assembled at all
   (#146; the reply says it is thinking it over, never that anything ran;
   off, it is the old "couldn't put that together"). The plan ends at a
   think (later steps not run, and said): it files a `ledger_jobs` row conductor owns

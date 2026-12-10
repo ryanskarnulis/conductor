@@ -280,6 +280,56 @@ def test_with_the_lane_off_a_think_is_not_run_and_said(
     assert compiled.status == "ran" and compiled.note == "think not run: the lane is off"
 
 
+def test_with_the_job_watcher_off_a_think_is_not_run_and_said(
+    run_with: Any, world: World, monkeypatch: pytest.MonkeyPatch, db_session: Session
+) -> None:
+    """#294: the thinker runs inside the job watcher, so with the watcher off
+    and the lane on, nothing would ever run a filed think. Code says the lane
+    is off instead of promising an answer that never comes."""
+    monkeypatch.setattr(get_settings(), "conductor_think", True)
+    monkeypatch.setattr(get_settings(), "conductor_job_watcher", False)
+    assert get_settings().thinking is False
+    plan = steps(ask("tasks", "add a task to clear the garage"), think_step(inputs=["s1"]))
+    reply = run_with(ScriptedProvider([plan_turn(plan)]), WEEK)
+    assert interpreter.THINK_OFF in reply["content"]
+    assert [w.kind for w in world.writes()] == ["create"]
+    assert [c["tool"] for c in reply["tool_calls"]] == ["ask_tasks", "think"]
+    assert reply["tool_calls"][1]["error"].startswith("not run: the thinking model")
+    db_session.expire_all()
+    assert db_session.execute(select(LedgerJob)).first() is None
+    compiled = db_session.execute(
+        select(LedgerPlan).where(LedgerPlan.source == "compiled")
+    ).scalar_one()
+    assert compiled.status == "ran" and compiled.note == "think not run: the lane is off"
+
+
+@pytest.mark.parametrize(
+    ("lane", "watcher", "thinking"),
+    [(True, True, True), (True, False, False), (False, True, False), (False, False, False)],
+)
+def test_thinking_needs_both_the_lane_and_the_job_watcher(
+    monkeypatch: pytest.MonkeyPatch, lane: bool, watcher: bool, thinking: bool
+) -> None:
+    monkeypatch.setattr(get_settings(), "conductor_think", lane)
+    monkeypatch.setattr(get_settings(), "conductor_job_watcher", watcher)
+    assert get_settings().thinking is thinking
+
+
+def test_the_app_builds_its_thinker_only_when_thinking_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Startup and the interpreter read the same switch (#294)."""
+    with TestClient(app):
+        assert app.state.job_watcher._thinker is not None
+    monkeypatch.setattr(get_settings(), "conductor_think", False)
+    with TestClient(app):
+        assert app.state.job_watcher._thinker is None
+    monkeypatch.setattr(get_settings(), "conductor_think", True)
+    monkeypatch.setattr(get_settings(), "conductor_job_watcher", False)
+    with TestClient(app):
+        assert app.state.job_watcher is None
+
+
 # --- from code (#146) ------------------------------------------------------------------------
 
 STUCK = "sort out the garage, the bills and the dentist before the trip"
@@ -366,6 +416,21 @@ def test_with_the_lane_off_an_unplannable_turn_is_as_it_always_was(
     run_with: Any, world: World, monkeypatch: pytest.MonkeyPatch, db_session: Session
 ) -> None:
     monkeypatch.setattr(get_settings(), "conductor_think", False)
+    reply = run_with(_unplannable(), STUCK)
+    assert reply["content"] == interpreter.UNPLANNED
+    assert reply["tool_calls"] is None
+    db_session.expire_all()
+    assert db_session.execute(select(LedgerJob)).first() is None
+    compiled = db_session.execute(select(LedgerPlan)).scalar_one()
+    assert compiled.status == "invalid" and compiled.steps == []
+
+
+def test_with_the_job_watcher_off_an_unplannable_turn_files_no_think(
+    run_with: Any, world: World, monkeypatch: pytest.MonkeyPatch, db_session: Session
+) -> None:
+    """#294 on the #146 path: code files no think nobody would run."""
+    monkeypatch.setattr(get_settings(), "conductor_think", True)
+    monkeypatch.setattr(get_settings(), "conductor_job_watcher", False)
     reply = run_with(_unplannable(), STUCK)
     assert reply["content"] == interpreter.UNPLANNED
     assert reply["tool_calls"] is None
