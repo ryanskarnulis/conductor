@@ -61,7 +61,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # Conductor's own think jobs (#78) run on the 26B, in the background.
         thinker = (
             Thinker(SessionLocal, fleet, provider=think_provider_from_settings)
-            if get_settings().conductor_think
+            if get_settings().thinking
             else None
         )
         watcher = JobWatcher(

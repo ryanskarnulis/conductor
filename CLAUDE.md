@@ -178,7 +178,8 @@ regenerate. Components live in `src/design/` (`cd-` classes in
   look-up, so nothing passed through). Undo and amend name things by kind,
   id and handle, so they need none. Each thread is a `delegate_threads` row
   under its window's key until deleted (`app/fleet/thread_cleanup.py`, best
-  effort, after the response): after a turn or tap, the threads it sent to
+  effort, after the response; a failed delete keeps its row for a later
+  cleanup, #293): after a turn or tap, the threads it sent to
   that no open card or waiting question needs, and every thread of the
   conversation's earlier windows; closing a side thread or deleting a
   conversation, all of its. The MCP server keeps none: each is deleted after
@@ -456,8 +457,9 @@ regenerate. Components live in `src/design/` (`cd-` classes in
   A new ask to an app with a running job, when the words narrow it ("just
   the first ten"), gets one repair to an amend (`plan.narrows_job`, #160).
 - **`think` is a background job on the local 26B** (#78, `app/ai/think.py`,
-  `app/services/thinker.py`; `CONDUCTOR_THINK` off: the think isn't run and
-  code says so). Code files one too when no plan could be assembled at all
+  `app/services/thinker.py`; `CONDUCTOR_THINK` off, or `CONDUCTOR_JOB_WATCHER`
+  off since the watcher runs the thinker (#294, `Settings.thinking`): the
+  think isn't run and code says so). Code files one too when no plan could be assembled at all
   (#146; the reply says it is thinking it over, never that anything ran;
   off, it is the old "couldn't put that together"). The plan ends at a
   think (later steps not run, and said): it files a `ledger_jobs` row conductor owns

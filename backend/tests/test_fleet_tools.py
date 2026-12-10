@@ -18,6 +18,7 @@ import httpx
 import pytest
 import structlog
 
+from app.ai import trace as run_trace
 from app.ai.interpreter import Interpreter
 from app.fleet.context import (
     DelegationContext,
@@ -244,6 +245,31 @@ def test_open_tool_returns_the_handoff_payload_with_the_users_intent() -> None:
         "intent_param": "intent",
         "intent": "fire up the arcade",
     }
+
+
+@pytest.mark.parametrize(
+    ("surface", "spoken"),
+    [("voice", True), ("room_speaker", True), ("desktop", False), (None, False)],
+)
+def test_open_tool_marks_a_spoken_turns_handoff(surface: str | None, spoken: bool) -> None:
+    """chess#583: code marks a handoff the person said aloud, from the turn's
+    surface, so the app can speak a reply that lands late."""
+    build_delegate_tools(_fleet(), _factory(FakeClient([])))
+    trace = run_trace.RunTrace(run_id="r", actor="a", utterance="u", surface=surface)
+
+    with run_trace.tracing(trace):
+        payload = _open("open_arcade", intent="fire up the arcade")
+        blank = _open("open_arcade", intent="  ")
+
+    assert payload.get("spoken", False) is spoken
+    # No words handed over, no reply owed: nothing to mark.
+    assert "spoken" not in blank
+
+
+def test_open_tool_outside_a_turn_is_not_spoken() -> None:
+    build_delegate_tools(_fleet(), _factory(FakeClient([])))
+
+    assert "spoken" not in _open("open_arcade", intent="fire up the arcade")
 
 
 def test_open_tool_omits_a_blank_intent() -> None:

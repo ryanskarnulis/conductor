@@ -987,7 +987,8 @@ def test_the_watcher_thread_sweeps_until_stopped(
 def test_the_app_sends_job_events_to_the_live_channel(client: TestClient) -> None:
     assert turn_events._JOB_SINK is turn_activity.publish_job
     # Tests never start the watcher on their own (``conftest.no_job_watcher``).
-    assert app.state.job_watcher is None
+    watcher = app.state.job_watcher
+    assert watcher is not None and watcher._thread is None
 
 
 def test_a_cancel_beside_a_card_never_stops_a_job_it_doesnt_name(

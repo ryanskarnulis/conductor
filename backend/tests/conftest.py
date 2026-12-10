@@ -72,11 +72,22 @@ def no_job_watcher(monkeypatch: pytest.MonkeyPatch) -> None:
     """The job watcher (#76) never runs on its own in tests: it would open the
     configured database and dial real apps. Tests build one over the test
     database and drive it with ``sweep()``; a cancel to a job never leaves
-    the process unless a test injects a canceller."""
+    the process unless a test injects a canceller.
+
+    The switch itself stays on, since thinking is off without it (#294,
+    ``Settings.thinking``): the app's lifespan builds its watcher as usual,
+    but that one is never started."""
+    from app import main
     from app.ai import interpreter
     from app.fleet.jobs import JobError
+    from app.services.job_watcher import JobWatcher
 
-    monkeypatch.setattr(get_settings(), "conductor_job_watcher", False)
+    class UnstartedWatcher(JobWatcher):
+        def start(self) -> None:
+            return None
+
+    monkeypatch.setattr(get_settings(), "conductor_job_watcher", True)
+    monkeypatch.setattr(main, "JobWatcher", UnstartedWatcher)
 
     def refuse(app: object, ref: str) -> object:
         raise JobError("tests don't reach real apps")
