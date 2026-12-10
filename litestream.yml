@@ -1,0 +1,40 @@
+# Litestream continuous replication for conductor's database (#292).
+#
+# Conductor keeps everything it remembers in one SQLite file: the timeline,
+# the ledger of what the apps did, saved facts and memory. Litestream streams
+# its write-ahead log to a replica as writes land, so the file can be restored
+# to any point in time. The app runs SQLite in WAL mode
+# (backend/app/db/session.py), Litestream's one hard requirement.
+#
+# This is the stopgap until the shared Postgres server (conductor#291,
+# agent-standard#61) takes over the database and its backups. It mirrors
+# PCC's sidecar (../project-command-center/litestream.yml).
+#
+# Default target: a second path on the SAME bind mount (data/replica/). That
+# covers a broken migration, app-level corruption or a mistaken delete; it
+# does NOT cover losing the disk, since primary and replica share it. For
+# off-host durability, repoint the replica `path` at an NFS / second-disk
+# mount, or uncomment the S3-compatible block below.
+#
+# Run:  litestream replicate -config /etc/litestream.yml   (the compose sidecar
+#       does this). Restore: docs/backups.md.
+
+dbs:
+  - path: /data/conductor.db
+    replicas:
+      # Local file replica on the mounted data volume: no credentials, no
+      # network.
+      - type: file
+        path: /data/replica
+
+      # --- Off-host S3-compatible target (optional) --------------------------
+      # Uncomment and set LITESTREAM_S3_* in .env to replicate to S3, MinIO,
+      # Backblaze B2, etc. Off by default: no cloud dependency.
+      #
+      # - type: s3
+      #   bucket: ${LITESTREAM_S3_BUCKET}
+      #   path: conductor.db
+      #   endpoint: ${LITESTREAM_S3_ENDPOINT}      # omit for AWS S3 proper
+      #   region: ${LITESTREAM_S3_REGION:-us-east-1}
+      #   access-key-id: ${LITESTREAM_S3_ACCESS_KEY_ID}
+      #   secret-access-key: ${LITESTREAM_S3_SECRET_ACCESS_KEY}

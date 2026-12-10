@@ -113,3 +113,7 @@ The frontend is host-only by default (`http://127.0.0.1:8300`); the
 workspace gateway proxies `conductor.$HOMELAB_DOMAIN` here once `app.yaml` is
 picked up by `gateway/gen.py`. The backend publishes no host port — it's
 reachable only via nginx and the compose network.
+
+A `litestream` sidecar replicates `data/conductor.db` continuously to
+`data/replica/` (`litestream.yml`); restore and off-host targets are in
+[`docs/backups.md`](docs/backups.md).

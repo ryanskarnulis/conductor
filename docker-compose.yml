@@ -48,7 +48,7 @@ services:
       # the fleet apps on the host — same mechanism PCC and chess use.
       - "host.docker.internal:host-gateway"
     volumes:
-      - ./data:/data              # SQLite file + WAL sidecars persist here
+      - ./data:/data              # SQLite file + WAL sidecars + replica persist here
       # The directory holding the sibling clones' app.yaml manifests. In dev
       # `..` is the workspace root; in deploy the compose runs from
       # ~/deploy/conductor, so `..` is ~/deploy (the clean clones live there).
@@ -84,6 +84,25 @@ services:
     # Port 8300 sits in conductor's 8300-8399 block; see ../gateway/README.md.
     ports:
       - "127.0.0.1:8300:80"
+    networks:
+      - appnet
+
+  litestream:
+    # Continuous WAL replication of data/conductor.db (#292), same sidecar as
+    # PCC's. Shares the ./data volume so it can read the database and write
+    # the replica (data/replica/ by default). Restore: docs/backups.md. A
+    # stopgap until the shared Postgres move (#291) takes over backups.
+    image: litestream/litestream:0.3
+    restart: unless-stopped
+    command: replicate
+    # Only read if the S3 replica in litestream.yml is enabled (LITESTREAM_S3_*).
+    env_file: .env
+    depends_on:
+      backend:
+        condition: service_healthy
+    volumes:
+      - ./data:/data
+      - ./litestream.yml:/etc/litestream.yml:ro
     networks:
       - appnet
 
