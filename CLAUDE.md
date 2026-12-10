@@ -178,7 +178,8 @@ regenerate. Components live in `src/design/` (`cd-` classes in
   look-up, so nothing passed through). Undo and amend name things by kind,
   id and handle, so they need none. Each thread is a `delegate_threads` row
   under its window's key until deleted (`app/fleet/thread_cleanup.py`, best
-  effort, after the response): after a turn or tap, the threads it sent to
+  effort, after the response; a failed delete keeps its row for a later
+  cleanup, #293): after a turn or tap, the threads it sent to
   that no open card or waiting question needs, and every thread of the
   conversation's earlier windows; closing a side thread or deleting a
   conversation, all of its. The MCP server keeps none: each is deleted after
