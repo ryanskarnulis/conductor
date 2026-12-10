@@ -64,6 +64,23 @@ describe('handoffFrom', () => {
     expect(handoffFrom([call()])?.url).toContain('http://127.0.0.1:8000/')
   })
 
+  it('marks a spoken handoff beside its intent (chess#583)', () => {
+    servedFrom('https://conductor.home.lan/c/7')
+
+    const spoken = handoffFrom([call({ result: JSON.stringify({ ...PAYLOAD, spoken: true }) })])
+
+    expect(spoken?.url).toBe('https://chess.home.lan/?intent=let%27s+play+chess+as+black&spoken=1')
+    // A typed turn carries no mark.
+    expect(handoffFrom([call()])?.url).not.toContain('spoken')
+  })
+
+  it('never marks a handoff that carries no words', () => {
+    servedFrom('https://conductor.home.lan/')
+    const payload = { handoff: 'chess', title: 'Chess', path: '/', upstream: '127.0.0.1:8000', spoken: true }
+
+    expect(handoffFrom([call({ result: JSON.stringify(payload) })])?.url).toBe('https://chess.home.lan/')
+  })
+
   it('honors the app path and an absent intent', () => {
     servedFrom('https://conductor.home.lan/')
     const payload = { handoff: 'arcade', title: 'Arcade', path: '/play', upstream: '127.0.0.1:8500' }

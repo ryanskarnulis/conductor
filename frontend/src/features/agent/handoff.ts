@@ -13,6 +13,8 @@ interface HandoffPayload {
   upstream: string
   intent_param?: string
   intent?: string
+  /** Set by code when the turn was said aloud (chess#583). */
+  spoken?: boolean
 }
 
 export interface Handoff {
@@ -35,6 +37,10 @@ function isPayload(value: unknown): value is HandoffPayload {
     typeof p.upstream === 'string'
   )
 }
+
+/** The query param that marks a handoff the person said aloud
+ * (agent-standard `app-yaml-open-block.md`, "The intent contract"). */
+export const SPOKEN_PARAM = 'spoken'
 
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/
 
@@ -82,6 +88,9 @@ export function handoffFrom(toolCalls: ToolCallRecord[] | null): Handoff | null 
   // conductor left off; `searchParams` handles the encoding.
   if (payload.intent_param && payload.intent) {
     url.searchParams.set(payload.intent_param, payload.intent)
+    // A spoken request is owed a spoken reply, even one that lands late on the
+    // app's page (chess#583). Only beside words: a bare open is owed nothing.
+    if (payload.spoken === true) url.searchParams.set(SPOKEN_PARAM, '1')
   }
   return { app: payload.handoff, title: payload.title, url: url.toString() }
 }
