@@ -14,16 +14,21 @@ App-agnostic on purpose: everything domain-specific arrives as a
 `Vocabulary` (the STT prompt plus optional transcript/TTS text repairs), and
 settings stay in the host app, which builds the client from its own config.
 
+`speakable_dates` is the text repair every app's `speakable` wants: an ISO
+date said as words, with the year only when it isn't the app's today.
+
 `voice_status` backs each app's `GET /api/voice/status` (speech#14): a cached
 health check of each server, so the page can grey the mic before anyone talks.
 """
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import date
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -46,6 +51,36 @@ TIMEOUT = httpx.Timeout(60.0, connect=10.0)
 
 def _unchanged(text: str) -> str:
     return text
+
+
+# An ISO date standing alone: not part of a longer id ("order 12026-11-22-7").
+_ISO_DATE = re.compile(r"(?<![\w-])(\d{4})-(\d{2})-(\d{2})(?![\w-])")
+
+
+def _ordinal(day: int) -> str:
+    if 10 <= day % 100 <= 20:
+        return f"{day}th"
+    return f"{day}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(day % 10, 'th') }"
+
+
+def speakable_dates(text: str, *, today: date) -> str:
+    """Display text with its dates as they should be said: 2026-11-22 becomes
+    "November 22nd". Read as written, the voice says the digits and "minus"
+    for the dashes (conductor#228, project-command-center#543). The year is
+    said only when it isn't `today`'s, so the app passes its own today (its
+    household clock, not the server's UTC day). Anything that isn't a real
+    date is left alone. Meant for an app's `Vocabulary.speakable`, so only the
+    audio copy changes; the reply text keeps the date as written."""
+
+    def said(found: re.Match[str]) -> str:
+        try:
+            day = date(int(found.group(1)), int(found.group(2)), int(found.group(3)))
+        except ValueError:
+            return found.group(0)
+        words = f"{day.strftime('%B')} {_ordinal(day.day)}"
+        return words if day.year == today.year else f"{words}, {day.year}"
+
+    return _ISO_DATE.sub(said, text)
 
 
 @dataclass(frozen=True)

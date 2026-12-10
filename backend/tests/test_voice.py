@@ -410,7 +410,9 @@ def test_voice_endpoints_are_rate_limited(
 # date as written; only what is sent to the voice changes.
 
 
-def test_a_written_date_is_spoken_as_month_and_day(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_written_date_is_spoken_on_the_household_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The rendering itself is the fleet client's (tests/test_speakable_dates.py);
+    # conductor's part is which year is "this one".
     from datetime import date
 
     from app import clock
@@ -419,12 +421,9 @@ def test_a_written_date_is_spoken_as_month_and_day(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(clock, "local_today", lambda: date(2026, 11, 20))
     said = speakable('I updated "Test the fence" to be due on Sunday 2026-11-22.')
     assert said == 'I updated "Test the fence" to be due on Sunday November 22nd.'
-    assert speakable("due 2026-11-01, 2026-11-02, 2026-11-03 and 2026-11-11") == (
-        "due November 1st, November 2nd, November 3rd and November 11th"
-    )
-    # Another year is said; a non-date and an id are left alone.
     assert speakable("due 2027-01-05") == "due January 5th, 2027"
-    assert speakable("ref 2026-13-40, order 12026-11-22-7") == "ref 2026-13-40, order 12026-11-22-7"
+    monkeypatch.setattr(clock, "local_today", lambda: date(2027, 1, 1))
+    assert speakable("due 2027-01-05") == "due January 5th"
 
 
 def test_the_voice_is_sent_the_spoken_form() -> None:
