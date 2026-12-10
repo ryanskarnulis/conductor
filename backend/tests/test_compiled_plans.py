@@ -949,14 +949,19 @@ def run_with(
     conversation = int(client.post("/api/agent/conversations", json={}).json()["id"])
 
     def run(
-        provider: ScriptedProvider, words: str, *, using: Fleet | None = None
+        provider: ScriptedProvider,
+        words: str,
+        *,
+        using: Fleet | None = None,
+        surface: str | None = None,
     ) -> dict[str, Any]:
         app.dependency_overrides[routes_agent.get_conductor] = lambda: Interpreter(
             provider, using or fleet, narrate=True, glance=glances
         )
-        response = client.post(
-            f"/api/agent/conversations/{conversation}/messages", json={"content": words}
-        )
+        body: dict[str, Any] = {"content": words}
+        if surface is not None:
+            body["surface"] = surface
+        response = client.post(f"/api/agent/conversations/{conversation}/messages", json=body)
         assert response.status_code == 200, response.text
         return dict(response.json()["assistant_message"])
 
@@ -2506,3 +2511,21 @@ def test_naming_another_apps_work_inside_a_task_is_no_misroute(
     examples_fleet: Fleet, request_: str
 ) -> None:
     assert _problems(steps(ask("tasks", request_)), examples_fleet) == []
+
+
+@pytest.mark.parametrize(("surface", "spoken"), [("voice", True), (None, False)])
+def test_a_spoken_turns_handoff_is_marked_spoken_by_code(
+    run_with: Any, surface: str | None, spoken: bool
+) -> None:
+    """chess#583: a handoff said aloud carries ``spoken`` so the page adds
+    ``spoken=1`` and the app speaks a reply that lands late; a typed one
+    doesn't. Code marks it from the turn's surface: the plan is the same."""
+    plan = steps({"do": "open", "app": "chess", "intent": "let's play chess"})
+    provider = ScriptedProvider([plan_turn(plan)])
+    reply = run_with(provider, "let's play chess", surface=surface)
+    (call,) = reply["tool_calls"]
+    assert call["tool"] == "open_chess"
+    assert call["arguments"] == {"intent": "let's play chess"}  # nothing the model wrote
+    payload = json.loads(call["result"])
+    assert payload["intent"] == "let's play chess"
+    assert payload.get("spoken", False) is spoken

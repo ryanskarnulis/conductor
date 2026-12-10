@@ -234,6 +234,13 @@ def _make_ask_tool(app: FleetApp, client_factory: ClientFactory) -> Callable[[st
     return ask_tool
 
 
+def _spoken_turn() -> bool:
+    """Whether the turn in flight came from a spoken surface (voice, a room
+    speaker). Outside a traced turn (a tool test, the MCP server) it didn't."""
+    trace = run_trace.current()
+    return trace is not None and trace.surface in relay.SPOKEN_SURFACES
+
+
 def _make_open_tool(app: FleetApp) -> Callable[..., str]:
     """Build the ``open_<app>`` handoff callable for one openable app.
 
@@ -260,7 +267,17 @@ def _make_open_tool(app: FleetApp) -> Callable[..., str]:
         if spec.intent_param and cleaned:
             payload["intent_param"] = spec.intent_param
             payload["intent"] = cleaned
-        logger.info("app_handoff", app=app.name, intent=bool(payload.get("intent")))
+            if _spoken_turn():
+                # Said aloud (chess#583): the page adds `spoken=1` beside the
+                # intent, so the app speaks its reply even when it lands late.
+                # Code's mark from the turn's surface, never the model's.
+                payload["spoken"] = True
+        logger.info(
+            "app_handoff",
+            app=app.name,
+            intent=bool(payload.get("intent")),
+            spoken=bool(payload.get("spoken")),
+        )
         return json.dumps(payload)
 
     open_tool.__name__ = open_tool_name(app.name)
