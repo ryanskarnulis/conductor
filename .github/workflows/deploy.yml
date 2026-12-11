@@ -1,6 +1,6 @@
 # CD: after CI goes green on main, the self-hosted runner on the homelab
 # workstation fast-forwards the clean deploy clone (~/deploy/conductor) and
-# rebuilds the compose stack. The dev checkout in ~/Documents/workspace is
+# rebuilds the compose stack. The dev checkout in ~/workspace is
 # never touched. If app.yaml changed, the gateway is regenerated too so the
 # vhost/launcher stay in sync.
 name: Deploy

@@ -98,7 +98,7 @@ def fleet() -> Fleet:
     if not {"tasks", "music", "chess"} <= names:
         pytest.skip(
             f"fleet discovery found {sorted(names)}; is {WORKSPACE_ROOT} the workspace root? "
-            "From a worktree, set CONDUCTOR_EVAL_FLEET_DIR=~/Documents/workspace"
+            "From a worktree, set CONDUCTOR_EVAL_FLEET_DIR=~/workspace"
         )
     return _with_glances(found)
 

@@ -42,7 +42,7 @@ CONDUCTOR_AGENT_EVALS=1 CONDUCTOR_FRONTIER_EVALS=1 \
 
 `CONDUCTOR_FRONTIER_RUNS` (default 5) is the fixed sample count; there is no
 escalation and no assertion. From a worktree, also set
-`CONDUCTOR_EVAL_FLEET_DIR=~/Documents/workspace` (the default guesses the
+`CONDUCTOR_EVAL_FLEET_DIR=~/workspace` (the default guesses the
 workspace from the repo's location).
 
 ## History
