@@ -26,7 +26,7 @@ both suites and must not regress them:
 
 ```bash
 cd backend
-export CONDUCTOR_EVAL_FLEET_DIR=~/Documents/workspace   # from a worktree
+export CONDUCTOR_EVAL_FLEET_DIR=~/workspace   # from a worktree
 CONDUCTOR_PLAN_EVALS=1 .venv/bin/pytest tests/test_plan_evals.py -v -s
 CONDUCTOR_AGENT_EVALS=1 CONDUCTOR_FRONTIER_EVALS=1 \
     .venv/bin/pytest tests/test_session_evals.py -v -s
@@ -271,7 +271,7 @@ CONDUCTOR_AGENT_EVALS=1 CONDUCTOR_FRONTIER_EVALS=1 \
     .venv/bin/pytest tests/test_session_evals.py -k live -v -s
 ```
 
-From a worktree, set `CONDUCTOR_EVAL_FLEET_DIR=~/Documents/workspace`.
+From a worktree, set `CONDUCTOR_EVAL_FLEET_DIR=~/workspace`.
 `CONDUCTOR_SESSION_VERBOSE=1` prints every turn's words and reply;
 `CONDUCTOR_EVAL_REPORT=<path>` appends a JSON line per scenario. The run
 closes with `[session] claims backed=b/n`, the claim tally #65 is judged on.
@@ -388,7 +388,7 @@ and only the first-try rate shows that.
 
 ```bash
 cd backend
-CONDUCTOR_PLAN_EVALS=1 CONDUCTOR_EVAL_FLEET_DIR=~/Documents/workspace \
+CONDUCTOR_PLAN_EVALS=1 CONDUCTOR_EVAL_FLEET_DIR=~/workspace \
     .venv/bin/pytest tests/test_plan_evals.py -v -s
 ```
 
@@ -401,7 +401,7 @@ fixed on the ordinary groups; a case that gets tuned against moves to
 a floor fixed before its first run.
 
 ```bash
-CONDUCTOR_HELDOUT_EVALS=1 CONDUCTOR_EVAL_FLEET_DIR=~/Documents/workspace \
+CONDUCTOR_HELDOUT_EVALS=1 CONDUCTOR_EVAL_FLEET_DIR=~/workspace \
     .venv/bin/pytest tests/test_plan_evals.py -v -s
 ```
 
@@ -1757,7 +1757,7 @@ tens of tokens, not the ~300 that remain per turn. Re-measure it with
 First model-backed run since #146, #161/#163, #147, #139, #151, #160 and #138
 merged (the planner changes were measured at n=20 on older mains, never on
 this one; session evals never ran with any of them). gemma-4-12b, embeddings
-service up, `CONDUCTOR_EVAL_FLEET_DIR=~/Documents/workspace`, nothing tuned,
+service up, `CONDUCTOR_EVAL_FLEET_DIR=~/workspace`, nothing tuned,
 held-out set not run. Plan evals 1695 s (13 passed, 1 skipped); session evals
 930 s, infra 0/12, claims backed 136/136. Baselines: #160's n=20 run above
 (`control`, `cross`, `long` and the rest), the session run in #158's section.

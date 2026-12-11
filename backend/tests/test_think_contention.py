@@ -20,7 +20,7 @@ llama-swap. Prints p50/p95/max per arm; ``docs/agent-evals.md`` records the
 run.
 
     cd backend
-    CONDUCTOR_THINK_EVALS=1 CONDUCTOR_EVAL_FLEET_DIR=~/Documents/workspace \\
+    CONDUCTOR_THINK_EVALS=1 CONDUCTOR_EVAL_FLEET_DIR=~/workspace \\
         .venv/bin/pytest tests/test_think_contention.py -s
 """
 
