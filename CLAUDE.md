@@ -340,9 +340,11 @@ regenerate. Components live in `src/design/` (`cd-` classes in
   `tests/recall_cases.py`'s paraphrases and controls). Meaning only ranks;
   `{sN}` stays on words, and so does `facts.related` (meaning only adds a
   fact when it finds none, below). Incognito and forgotten turns are
-  never sent (forgetting deletes the vector); a service down or slow means
-  words alone, never a failed or waiting turn; `scripts/embed_turns.py`
-  backfills. `recall` cites turns from every live conversation by
+  never sent (forgetting deletes the vector); an unreachable service
+  (refused, no route, dropped, 502-504) means words alone, never a failed
+  turn, and is left alone for `RETRY_S` (10 s); a slow one is waited for
+  (#295: it shares the CPU with the model; no read limit, a 0.5 s connect
+  limit); `scripts/embed_turns.py` backfills. `recall` cites turns from every live conversation by
   day and conversation, scoped by matching topics, as a `conductor` receipt
   (`fact`, `cites_turn_id`); `{sN}` on it is the one entity that clearly
   answers (a tie names nothing), with its trust. Nothing found is said, never

@@ -32,14 +32,18 @@ class FakeEmbedder:
         self.model = model
         self.sent: list[str] = []
         self.calls = 0
-        # Set to make every call fail, as a stopped or slow service does.
+        # Set to make every call fail as a stopped service does (unreachable).
         self.down: str | None = None
+        # Set to make every call fail as a service that answers badly does.
+        self.broken: str | None = None
 
     def embed(self, texts: Sequence[str], *, timeout: httpx.Timeout) -> Embedded:
         self.calls += 1
         self.sent.extend(texts)
         if self.down is not None:
-            raise EmbeddingsUnavailable(self.down)
+            raise EmbeddingsUnavailable(self.down, unreachable=True)
+        if self.broken is not None:
+            raise EmbeddingsUnavailable(self.broken)
         return Embedded(self.model, [self.vector(text) for text in texts])
 
     def vector(self, text: str) -> list[float]:
