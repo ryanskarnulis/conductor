@@ -526,7 +526,9 @@ regenerate. Components live in `src/design/` (`cd-` classes in
   what they heard. Incognito turns send, store and show none of it; a
   forgotten turn lends nothing, re-checked on every read. The mic calls the
   page through a latest-callback ref (it keeps the one it started with).
-  Real-audio behaviour (echo tripping the mic) is unverified by tests.
+  The voice client drops a transcript that is the reply heard back (#231,
+  speech's echo backstop), but echo can still trip barge-in and cut the
+  reply; real-audio behaviour is unverified by tests.
 - **The delegate contract never assumes a text-only client** — voice
   convergence is a master-plan placeholder.
 - **The panel is the accessible truth; the 3D web is decoration** (#88). The

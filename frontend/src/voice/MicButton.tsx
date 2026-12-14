@@ -1,7 +1,17 @@
 // vendored voice module — canonical: speech/client/frontend/MicButton.tsx (agent-standard/voice.md); re-copy, never edit
 import { useEffect, useRef, useState } from 'react'
 import { transcribe, voiceStatus, type TooLong, type VoiceStatus } from './api'
-import { audioIdle, stopPlayback, takeHeard, unlockAudio, type Heard } from './tts'
+import {
+  audioIdle,
+  endVoiceSession,
+  isEcho,
+  spokenSince,
+  startVoiceSession,
+  stopPlayback,
+  takeHeard,
+  unlockAudio,
+  type Heard,
+} from './tts'
 import { createVad, type Vad } from './vad'
 import { ListeningIcon, MicIcon } from './icons'
 import { encodeWav } from './wav'
@@ -78,6 +88,28 @@ const STATUS_FRESH_MS = 10_000
 // this clip was just too big, so it is said plainly and hands-free carries on.
 const TOO_LONG = 'That recording was too long'
 
+// The detector's runtime ran out of WebAssembly memory. iOS Safari keeps a
+// tab's memory across reloads, so after a few reloads hands-free can't start
+// there; a fresh tab fixes it (speech#8). The raw error tells nobody that.
+const OUT_OF_MEMORY = /out of memory|initWasm/i
+const TAB_OUT_OF_MEMORY =
+  'Hands-free ran out of memory in this tab: close this tab and open a new one. Tap-to-talk works until then.'
+
+/** The push-to-talk clip's filename, from what the browser recorded: the
+ * backend reads the container format from its extension (speech#29). iOS
+ * Safari records mp4, Firefox ogg, Chrome webm. */
+function clipName(mimeType: string): string {
+  const container = mimeType.split(';')[0].trim().toLowerCase()
+  if (/mp4|m4a/.test(container)) return 'clip.mp4'
+  if (container.endsWith('/ogg')) return 'clip.ogg'
+  return 'clip.webm'
+}
+
+/** Logged, not shown, when the mic drops the agent's own words (conductor#231). */
+function droppedEcho(text: string) {
+  console.info('voice: dropped a transcript that repeats the reply just spoken:', text)
+}
+
 /** `transcribe`'s answer for a recording over the size cap: the host's `./api`
  * resolves `{ tooLong: true }` for a 413 (agent-standard/voice.md). */
 function tooLong(result: string | TooLong | null): result is TooLong {
@@ -125,6 +157,19 @@ const ICONS: Record<MicState, React.ReactNode> = {
  * and a tap checks again, starting if voice is back. Can listen but can't
  * speak: only the title gains a line. A status the app can't get (`null`)
  * changes nothing. The unsupported browser state comes first.
+ *
+ * Tapping to stop a conversation also stops the agent speaking: the reply
+ * playing is cut off, and the reply to a turn still under way is shown but
+ * not spoken (speech#25). A conversation that ends on its own (voice
+ * unavailable, a turn that failed) leaves playback alone.
+ *
+ * Echo backstop (conductor#231): a transcript that is the reply audible when
+ * the utterance began, heard back through the mic (`isEcho` in tts.ts), is
+ * dropped quietly, like an utterance with no words. Short answers and the
+ * person's own words over a reply still go through.
+ *
+ * The page going away (`pagehide`) ends the conversation and tears the
+ * detector down, so its memory is released before a reload (speech#8).
  */
 export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: MicButtonProps) {
   const [micState, setMicState] = useState<MicState>('idle')
@@ -142,6 +187,12 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
   // session, not the component: a latch left held by an ended conversation
   // would silently swallow the next one's utterances (#508).
   const busyRef = useRef<number | null>(null)
+  // When the utterance being captured began (the VAD's speech start), for
+  // the echo check: which replies were audible then.
+  const speechAtRef = useRef<number | null>(null)
+  // The agent turn under way (the host's onTranscript), if any: a tap to stop
+  // keeps its reply from being spoken.
+  const turnRef = useRef<Promise<void> | null>(null)
   // The app's last voice status (null: unknown, which greys nothing), when it
   // last arrived, and the check in flight, shared by overlapping triggers.
   const [status, setStatus] = useState<VoiceStatus | null>(null)
@@ -204,6 +255,24 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
     [],
   )
 
+  useEffect(() => {
+    // Leaving the page (a reload, navigating away, the back/forward cache):
+    // end any conversation and release the detector and the mic now, so the
+    // detector's memory is freed before the next page allocates its own. A
+    // detector still loading is destroyed when it arrives (the session moved
+    // on). Shown again from the cache, the mic is idle, ready for a tap.
+    const leave = () => {
+      sessionRef.current++
+      busyRef.current = null
+      vadRef.current?.destroy()
+      vadRef.current = null
+      discardRecording()
+      setMicState('idle')
+    }
+    window.addEventListener('pagehide', leave)
+    return () => window.removeEventListener('pagehide', leave)
+  }, [])
+
   const supported =
     typeof MediaRecorder !== 'undefined' &&
     typeof navigator.mediaDevices?.getUserMedia === 'function'
@@ -260,9 +329,22 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
     setMicState('idle')
   }
 
+  /** The person tapped to stop: end the conversation and stop the agent
+   * talking — the reply playing, and the reply to the turn under way. */
+  function stopConversation() {
+    const turn = turnRef.current
+    endConversation()
+    endVoiceSession(turn ?? undefined)
+  }
+
   async function handleUtterance(audio: Float32Array, session: number) {
+    // Replies audible since the speech began (16 kHz samples, should the
+    // start not have been seen): the ones this could be an echo of.
+    const startedAt = speechAtRef.current ?? Date.now() - audio.length / 16
+    speechAtRef.current = null
     if (busyRef.current !== null) return
     busyRef.current = session
+    const spoken = spokenSince(startedAt)
     const interactionId = beginUtterance?.()
     // Whether the mic was already reopened over the reply (barge-in).
     let listening = false
@@ -282,6 +364,11 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
       if (tooLong(text)) {
         // Voice is fine, the clip was just too big: say so and keep listening.
         setError(TOO_LONG)
+      } else if (text.trim() && isEcho(text, spoken)) {
+        // The agent's own reply came back through the mic: not the person's
+        // turn. Dropped like a misfire, so a cut reply's report waits for the
+        // utterance that is theirs.
+        droppedEcho(text)
       } else if (text.trim()) {
         // A clip that made it clears the too-long line it followed.
         setError((shown) => (shown === TOO_LONG ? null : shown))
@@ -289,9 +376,17 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
         // it safe to listen for the next utterance (half-duplex), unless
         // barge-in is on and the mic listens over the reply for a cut-in.
         const heard = bargeIn ? takeHeard() : null
-        await (heard
-          ? onTranscript(text.trim(), interactionId, heard)
-          : onTranscript(text.trim(), interactionId))
+        const turn = (async () => {
+          await (heard
+            ? onTranscript(text.trim(), interactionId, heard)
+            : onTranscript(text.trim(), interactionId))
+        })()
+        turnRef.current = turn
+        try {
+          await turn
+        } finally {
+          if (turnRef.current === turn) turnRef.current = null
+        }
         // Barge-in: open the mic as the reply starts, so talking over it is
         // heard. The latch above stays held, so speech picked up now is not
         // taken as an utterance until the reply has been cut or has ended.
@@ -303,7 +398,7 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
         if (sessionRef.current !== session) return
       }
       // Empty transcript: a VAD misfire, not worth nagging about. Too long:
-      // already said, and the next utterance may well fit.
+      // already said, and the next utterance may well fit. An echo: dropped.
       if (!listening) vadRef.current?.resume()
       setMicState('listening')
     } catch {
@@ -326,6 +421,8 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
 
   async function startConversation() {
     const session = ++sessionRef.current
+    // A new conversation speaks its replies, whatever a stop held back.
+    startVoiceSession()
     setError(null)
     setMicState('starting')
     // Half-duplex across sessions too: a reply still playing — from a session
@@ -342,7 +439,9 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
     }
     const vad = await createVad({
       onSpeechStart: () => {
-        if (sessionRef.current === session && busyRef.current === null) setMicState('capturing')
+        if (sessionRef.current !== session) return
+        speechAtRef.current = Date.now()
+        if (busyRef.current === null) setMicState('capturing')
       },
       onSpeechEnd: (audio) => {
         if (sessionRef.current === session) void handleUtterance(audio, session)
@@ -355,10 +454,17 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
       }),
       onUnavailable: (reason) => {
         // Surfaced, not swallowed: on a phone this line is the only
-        // diagnostic anyone will ever see.
-        setError(`Hands-free unavailable (${reason}) — tap-to-talk instead.`)
+        // diagnostic anyone will ever see. Out of memory gets what fixes it.
+        setError(
+          OUT_OF_MEMORY.test(reason)
+            ? TAB_OUT_OF_MEMORY
+            : `Hands-free unavailable (${reason}) — tap-to-talk instead.`,
+        )
       },
     })
+    // A stale build: the page is reloading. Start nothing before it goes
+    // (speech#24) — no push-to-talk, no mic prompt.
+    if (vad === 'reloading') return
     if (sessionRef.current !== session) {
       // The user tapped out (or the component unmounted) while loading.
       vad?.destroy()
@@ -393,6 +499,9 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
     }
     const recorder = new MediaRecorder(stream)
     const chunks: Blob[] = []
+    // Recording starts below, in this same tick: replies audible since then
+    // are the ones the clip could be an echo of.
+    const startedAt = Date.now()
     recorder.ondataavailable = (e) => {
       if (e.data.size > 0) chunks.push(e.data)
     }
@@ -404,8 +513,9 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
       recorderRef.current = null
       streamRef.current = null
       setMicState('transcribing')
+      const spoken = spokenSince(startedAt)
       const clip = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' })
-      const text = await transcribe(clip, undefined, interactionId)
+      const text = await transcribe(clip, clipName(clip.type), interactionId)
       if (sessionRef.current !== session) return
       setMicState('idle')
       if (text === null) {
@@ -413,12 +523,14 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
         void checkStatus()
       } else if (tooLong(text)) {
         setError(TOO_LONG)
-      } else if (text.trim()) {
+      } else if (text.trim() && !isEcho(text, spoken)) {
         const heard = bargeIn ? takeHeard() : null
         void (heard
           ? onTranscript(text.trim(), interactionId, heard)
           : onTranscript(text.trim(), interactionId))
       } else {
+        // Nothing said — or only the agent's own reply, heard back.
+        if (text.trim()) droppedEcho(text)
         setError("Didn't catch that — try again.")
       }
     }
@@ -434,7 +546,7 @@ export function MicButton({ onTranscript, beginUtterance, disabled, bargeIn }: M
     unlockAudio()
     if (micState === 'idle') void startConversation()
     else if (micState === 'recording') recorderRef.current?.stop()
-    else if (micState !== 'transcribing') endConversation()
+    else if (micState !== 'transcribing') stopConversation()
   }
 
   if (micState === 'idle' && status && !status.listen.ok) {
