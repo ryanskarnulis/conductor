@@ -5,7 +5,8 @@ finds nothing).
 The request is embedded as a query and each saved fact, and the fixed
 :data:`app.ai.facts.BACKGROUND`, as documents, in one call to the embeddings
 service (#147, through :func:`app.services.turn_vectors.embed`, so off, down,
-slow or resting means no fact by meaning, never a waiting ask). Fact and
+unreachable or resting means no fact by meaning, never a failed ask; a slow
+service is waited for, #295). Fact and
 background vectors are kept in process, by text, for the model that made them;
 a fact edited or forgotten is simply never asked for again.
 
@@ -25,7 +26,7 @@ from collections.abc import Sequence
 import structlog
 
 from app.ai import facts, incognito
-from app.ai.embeddings import INDEX_TIMEOUT, QUERY_TIMEOUT, document_text, query_text
+from app.ai.embeddings import EMBED_TIMEOUT, document_text, query_text
 from app.config import get_settings
 from app.services import turn_vectors
 
@@ -33,9 +34,6 @@ logger = structlog.get_logger(__name__)
 
 # Documents kept per model; past it the cache starts over.
 CACHE_MAX = 512
-# More uncached documents than this in one call (a cold start: the background
-# and every fact) get the indexing timeout instead of a query's.
-COLD = 4
 
 _cache: dict[str, list[float]] = {}
 _model: str | None = None
@@ -55,8 +53,7 @@ def _vectors(
     global _model
     missing = [text for text in dict.fromkeys(documents) if text not in _cache]
     texts = [query_text(request)] + [document_text(text) for text in missing]
-    timeout = INDEX_TIMEOUT if len(missing) > COLD else QUERY_TIMEOUT
-    embedded = turn_vectors.embed(texts, timeout=timeout)
+    embedded = turn_vectors.embed(texts, timeout=EMBED_TIMEOUT)
     if embedded is None:
         return None
     if embedded.model != _model:

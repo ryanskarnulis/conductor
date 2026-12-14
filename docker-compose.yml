@@ -31,8 +31,9 @@ services:
       LLAMACPP_BASE_URL: ${LLAMACPP_BASE_URL:-http://host.docker.internal:8200/v1}
       # Shared workspace embeddings service (../embeddings/, port 8600) for
       # recall by meaning (#147). It binds docker0 (172.17.0.1) beside
-      # loopback, so the host-gateway alias reaches it. Optional: down or slow
-      # means word overlap alone. CONDUCTOR_EMBEDDINGS=false switches it off.
+      # loopback, so the host-gateway alias reaches it. Optional: off or
+      # unreachable means word overlap alone (slow is waited for).
+      # CONDUCTOR_EMBEDDINGS=false switches it off.
       EMBEDDINGS_BASE_URL: ${EMBEDDINGS_BASE_URL:-http://host.docker.internal:8600/v1}
       # Shared workspace speech service (../speech/, ports 8400/8410), same
       # host-gateway mechanism. Env var names per ../agent-standard/voice.md.
