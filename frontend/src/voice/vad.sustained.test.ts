@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { BARGE_IN_MIN_SPEECH_MS, createVad } from './vad'
+import { BARGE_IN_MIN_SPEECH_MS, createVad, type Vad } from './vad'
 import { MicVAD } from '@ricky0123/vad-web'
 
 // Canonical tests for the sustained-speech rule behind barge-in (speech#5);
@@ -35,7 +35,7 @@ async function setup(sustainedSpeechMs?: number) {
   const options = micVadNew.mock.calls[0][0] as Options
   const feed = (...frames: Probs[]) =>
     frames.forEach((p) => void options.onFrameProcessed!(p, FRAME))
-  return { vad: vad!, onSustainedSpeech, options, feed }
+  return { vad: vad as Vad, onSustainedSpeech, options, feed }
 }
 
 beforeEach(() => {

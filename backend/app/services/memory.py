@@ -52,7 +52,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.ai import facts, memory
-from app.ai.embeddings import BATCH_SIZE, BATCH_TIMEOUT, INDEX_TIMEOUT, document_text
+from app.ai.embeddings import BATCH_SIZE, EMBED_TIMEOUT, document_text
 from app.ai.memory import Candidate, Found, Hit, Recalled
 from app.ai.recall import points_back
 from app.ai.state_block import Entity, Match
@@ -306,7 +306,7 @@ def embed_pending(
     for start in range(0, len(turns), BATCH_SIZE):
         embedded = turn_vectors.embed(
             texts[start : start + BATCH_SIZE],
-            timeout=BATCH_TIMEOUT if patient else INDEX_TIMEOUT,
+            timeout=EMBED_TIMEOUT,
             patient=patient,
         )
         if embedded is None:

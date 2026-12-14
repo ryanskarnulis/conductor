@@ -134,7 +134,8 @@ class Settings(BaseSettings):
     # --- recall by meaning (shared workspace embeddings service) ------------
     # ../embeddings/: EmbeddingGemma 2 on 8600, OpenAI /v1/embeddings (#147).
     # Every recall and state-block match ranks turns by meaning beside shared
-    # words. Off, down or slow: word overlap alone; a turn never waits on it.
+    # words. Off or unreachable: word overlap alone. A slow service is waited for
+    # (#295: it shares the CPU with the model); no read limit on its calls.
     conductor_embeddings: bool = True
     embeddings_base_url: str = "http://127.0.0.1:8600/v1"
     # Saved facts by meaning (#204): an app ask that is no read, whose words

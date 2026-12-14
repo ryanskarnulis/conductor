@@ -340,9 +340,11 @@ regenerate. Components live in `src/design/` (`cd-` classes in
   `tests/recall_cases.py`'s paraphrases and controls). Meaning only ranks;
   `{sN}` stays on words, and so does `facts.related` (meaning only adds a
   fact when it finds none, below). Incognito and forgotten turns are
-  never sent (forgetting deletes the vector); a service down or slow means
-  words alone, never a failed or waiting turn; `scripts/embed_turns.py`
-  backfills. `recall` cites turns from every live conversation by
+  never sent (forgetting deletes the vector); an unreachable service
+  (refused, no route, dropped, 502-504) means words alone, never a failed
+  turn, and is left alone for `RETRY_S` (10 s); a slow one is waited for
+  (#295: it shares the CPU with the model; no read limit, a 0.5 s connect
+  limit); `scripts/embed_turns.py` backfills. `recall` cites turns from every live conversation by
   day and conversation, scoped by matching topics, as a `conductor` receipt
   (`fact`, `cites_turn_id`); `{sN}` on it is the one entity that clearly
   answers (a tie names nothing), with its trust. Nothing found is said, never
@@ -524,7 +526,9 @@ regenerate. Components live in `src/design/` (`cd-` classes in
   what they heard. Incognito turns send, store and show none of it; a
   forgotten turn lends nothing, re-checked on every read. The mic calls the
   page through a latest-callback ref (it keeps the one it started with).
-  Real-audio behaviour (echo tripping the mic) is unverified by tests.
+  The voice client drops a transcript that is the reply heard back (#231,
+  speech's echo backstop), but echo can still trip barge-in and cut the
+  reply; real-audio behaviour is unverified by tests.
 - **The delegate contract never assumes a text-only client** — voice
   convergence is a master-plan placeholder.
 - **The panel is the accessible truth; the 3D web is decoration** (#88). The

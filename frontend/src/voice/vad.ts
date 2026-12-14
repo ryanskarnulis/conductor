@@ -32,7 +32,14 @@ export interface SpeechEvents {
 export interface VadOptions {
   /** How long speech must last before `onSustainedSpeech` fires. */
   sustainedSpeechMs?: number
+  /** How to reload the page for a stale build; `location.reload()` unless
+   * given (tests pass their own). */
+  reload?: () => void
 }
+
+/** createVad's answer when the page is reloading for a stale build: not a
+ * failure, so the caller starts nothing (no push-to-talk) before it goes. */
+export type Reloading = 'reloading'
 
 export interface Vad {
   /** Stop feeding audio to the model (half-duplex: agent's turn). */
@@ -105,12 +112,14 @@ export function staleChunkReload(
 /**
  * Build and start a microphone VAD, or return null when anything fails
  * (no worklet support, model failed to load, mic denied) — the caller
- * falls back to push-to-talk.
+ * falls back to push-to-talk. Returns `'reloading'` instead when the failure
+ * is a stale build and the page is reloading to fix it (speech#24): the
+ * caller then starts nothing.
  */
 export async function createVad(
   events: SpeechEvents,
   options: VadOptions = {},
-): Promise<Vad | null> {
+): Promise<Vad | Reloading | null> {
   // Consecutive speech so far, in ms, and whether this run has already fired.
   let run = 0
   let fired = false
@@ -188,8 +197,9 @@ export async function createVad(
     if (staleChunkReload(e)) {
       // Stale build: the lazy chunk this page references no longer exists
       // on the server. Reload once to pick up the fresh index.html.
-      location.reload()
-      return null
+      if (options.reload) options.reload()
+      else location.reload()
+      return 'reloading'
     }
     events.onUnavailable?.(e instanceof Error ? e.message : String(e))
     return null

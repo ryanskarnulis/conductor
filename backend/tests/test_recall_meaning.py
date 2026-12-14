@@ -10,8 +10,12 @@ behind :data:`app.ai.memory.LIFT_ALONE` are ``test_recall_cases_live.py``.
 from __future__ import annotations
 
 import json
+import socket
+import threading
+import time
 from collections.abc import Sequence
 from datetime import date
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
 import pytest
@@ -21,12 +25,13 @@ from structlog.testing import capture_logs
 
 from app.ai import incognito, memory
 from app.ai.embeddings import (
-    QUERY_TIMEOUT,
+    EMBED_TIMEOUT,
     Embedder,
     EmbeddingsUnavailable,
     document_text,
     query_text,
 )
+from app.config import get_settings
 from app.db.models import Conversation, LedgerTurn, LedgerTurnVector
 from app.services import memory as memory_service
 from app.services import turn_vectors
@@ -100,19 +105,43 @@ def test_the_client_turns_every_failure_into_unavailable() -> None:
         "data": [{"index": 0, "embedding": [0.6, 0.8]}],
     }
     assert serve(httpx.Response(200, json=good)).embed(
-        [query_text("hi")], timeout=QUERY_TIMEOUT
+        [query_text("hi")], timeout=EMBED_TIMEOUT
     ).vectors == [[0.6, 0.8]]
     for broken in (
         httpx.Response(500),
         httpx.Response(200, text="not json"),
         httpx.Response(200, json={"model": "gemma", "data": []}),
         httpx.ConnectError("refused"),
-        httpx.ReadTimeout("slow"),
     ):
         with pytest.raises(EmbeddingsUnavailable):
-            serve(broken).embed([query_text("hi")], timeout=QUERY_TIMEOUT)
+            serve(broken).embed([query_text("hi")], timeout=EMBED_TIMEOUT)
     assert query_text("a  b") == "task: search result | query: a b"
     assert document_text("a\nb") == "title: none | text: a b"
+
+
+def test_only_a_service_that_isnt_there_is_unreachable() -> None:
+    def serve(answer: httpx.Response | Exception) -> Embedder:
+        def handler(request: httpx.Request) -> httpx.Response:
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        return Embedder("http://embed/v1", httpx.Client(transport=httpx.MockTransport(handler)))
+
+    for gone in (
+        httpx.Response(503),
+        httpx.Response(502),
+        httpx.ConnectError("refused"),
+        httpx.ConnectTimeout("no route"),
+        httpx.RemoteProtocolError("dropped"),
+    ):
+        with pytest.raises(EmbeddingsUnavailable) as raised:
+            serve(gone).embed(["x"], timeout=EMBED_TIMEOUT)
+        assert raised.value.unreachable, gone
+    for answered in (httpx.Response(500), httpx.Response(200, text="not json")):
+        with pytest.raises(EmbeddingsUnavailable) as raised:
+            serve(answered).embed(["x"], timeout=EMBED_TIMEOUT)
+        assert not raised.value.unreachable, answered
 
 
 def test_off_by_switch_means_no_client() -> None:
@@ -198,7 +227,7 @@ def test_a_service_that_is_down_costs_meaning_never_the_recall(
 
 def test_indexing_that_fails_is_retried_later(db_session: Session, fake: FakeEmbedder) -> None:
     _seed(db_session)
-    fake.down = "ReadTimeout: slow"
+    fake.down = "ConnectError: refused"
     assert memory_service.embed_pending(db_session) is None
     assert db_session.execute(select(LedgerTurnVector)).first() is None
     turn_vectors._reset()
@@ -270,3 +299,93 @@ def test_words_asking_to_forget_are_never_a_query(db_session: Session, fake: Fak
     memory_service.matches(db_session, "forget that the gate code is 4417", conversation.id + 1)
     memory_service.recall(db_session, "forget the gate code 4417")
     assert not fake.said("4417")
+
+
+# --- slow is not down (#295) ------------------------------------------------------------------
+
+
+class _Slow(BaseHTTPRequestHandler):
+    """The real service on a busy CPU: takes ``delay`` s, then answers."""
+
+    delay = 0.0
+
+    def do_POST(self) -> None:  # noqa: N802
+        n = len(json.loads(self.rfile.read(int(self.headers["Content-Length"])))["input"])
+        time.sleep(self.delay)
+        body = json.dumps(
+            {
+                "model": "gemma",
+                "data": [{"index": i, "embedding": [0.6, 0.8]} for i in range(n)],
+            }
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def real_service(monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
+    """A real HTTP server and an embedder on it, so httpx's own timeouts apply."""
+    server = HTTPServer(("127.0.0.1", 0), _Slow)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(get_settings(), "conductor_embeddings", True)
+    url = f"http://127.0.0.1:{server.server_port}/v1"
+    monkeypatch.setattr(turn_vectors, "embedder", lambda: Embedder(url))
+    turn_vectors._reset()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_slow_service_is_waited_for_never_a_fallback(real_service: HTTPServer) -> None:
+    _Slow.delay = 1.2  # past every limit the old code had (0.3 s and 1 s)
+    try:
+        assert EMBED_TIMEOUT.read is None and (EMBED_TIMEOUT.connect or 0) < 1.0
+        with capture_logs() as logs:
+            embedded = turn_vectors.embed(["task: search result | query: x"], timeout=EMBED_TIMEOUT)
+        assert embedded is not None and embedded.vectors == [[0.6, 0.8]]
+        assert not turn_vectors.resting()
+        assert [log for log in logs if log["event"] == "memory_embeddings_unavailable"] == []
+    finally:
+        _Slow.delay = 0.0
+
+
+def test_a_refused_connection_falls_back_and_rests_for_a_short_while(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with socket.socket() as probe:  # a port nothing listens on
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setattr(get_settings(), "conductor_embeddings", True)
+    monkeypatch.setattr(turn_vectors, "embedder", lambda: Embedder(f"http://127.0.0.1:{port}/v1"))
+    turn_vectors._reset()
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    with capture_logs() as logs:
+        assert turn_vectors.embed(["x"], timeout=EMBED_TIMEOUT) is None
+    assert "ConnectError" in logs[0]["reason"]
+    assert turn_vectors.resting()
+    assert turn_vectors.RETRY_S <= 10.0  # a restarted service is back in about a second
+    clock[0] += turn_vectors.RETRY_S - 0.1
+    assert turn_vectors.resting()
+    clock[0] += 0.2
+    assert not turn_vectors.resting()
+
+
+def test_an_answer_that_is_no_use_fails_the_call_but_does_not_rest_the_service(
+    db_session: Session, fake: FakeEmbedder
+) -> None:
+    _seed(db_session)
+    _embed_all(db_session)
+    fake.broken = "HTTP 500"
+    calls = fake.calls
+    assert turn_vectors.embed(["x"], timeout=EMBED_TIMEOUT) is None
+    assert not turn_vectors.resting()
+    assert turn_vectors.cosines(db_session, "carport storage") is None
+    assert fake.calls == calls + 2  # asked again: only unreachable leaves the service alone
+    fake.broken = None
+    assert memory_service.recall(db_session, "carport storage").hits

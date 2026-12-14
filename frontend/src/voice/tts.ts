@@ -16,6 +16,9 @@
 // so a longer reply is split at sentence boundaries (splitForSpeech) and its
 // pieces are fetched and played back to back as one reply, the next piece
 // fetched while the current one plays. Every word is spoken; nothing is cut.
+//
+// Echo: what was spoken stays known for a moment (spokenSince), so the mic can
+// tell the agent's own words coming back through it (isEcho) from the person's.
 
 /**
  * Client deadline for one /api/voice/speak request, in milliseconds.
@@ -49,9 +52,10 @@ let unlocked = false
 /** Object URL of the clip currently loaded in the shared element. */
 let liveUrl: string | null = null
 /** How one playback ended. `ended` played to the end; `error` failed while
- * playing; `interrupted` was cut off before it ended — by a newer clip, or by
- * stopPlayback() (mid-clip or while its audio was still being fetched);
- * `blocked` was refused by the browser (autoplay); `no_audio` never got a clip
+ * playing; `interrupted` was cut off before it ended — by a newer clip or
+ * reply, by stopPlayback() (mid-clip or while its audio was still being
+ * fetched), by a pause from outside (a call, Siri, another app), or dropped
+ * because the person stopped the voice session (endVoiceSession); `blocked` was refused by the browser (autoplay); `no_audio` never got a clip
  * (voice unavailable, a transport failure); `timeout` gave up at the speak
  * deadline. */
 export type PlaybackOutcome =
@@ -63,7 +67,7 @@ export type PlaybackOutcome =
   | 'timeout'
 
 /** How much of a reply the listener heard before it was cut off by
- * stopPlayback() (a barge-in, a mute) — what a host sends along with the next
+ * stopPlayback() (a barge-in, a mute) or a pause from outside — what a host sends along with the next
  * utterance so the agent does not assume the rest was heard. Read it once with
  * takeHeard(). A reply that played to the end has no report. A reply spoken in
  * pieces is reported as one reply, across all its pieces. */
@@ -113,7 +117,8 @@ let liveHeard: ((playedMs: number, totalMs: number | null) => Heard) | null = nu
 /** Counts clips loaded into the shared element, so a reply waiting between
  * two of its pieces can tell a newer reply has taken over. */
 let loads = 0
-/** The report of the reply stopPlayback() last cut, until read or superseded. */
+/** The report of the reply last cut short (stopPlayback(), or a pause from
+ * outside), until read or superseded. */
 let heardReport: Heard | null = null
 
 function element(): HTMLAudioElement {
@@ -142,12 +147,48 @@ export function unlockAudio(): void {
 
 /**
  * Resolves when the most recently requested clip has finished playing (or
- * failed, or was interrupted). Resolves immediately when nothing is pending.
- * The hands-free loop waits on this before reopening the mic, so the agent
- * never listens to its own voice.
+ * failed, or was interrupted), including a reply requested while it waited:
+ * it waits until no newer reply is pending (speech#26). Resolves at once when
+ * nothing is pending. The hands-free loop waits on this before reopening the
+ * mic, so the agent never listens to its own voice.
  */
-export function audioIdle(): Promise<void> {
-  return currentPlayback.then(() => undefined)
+export async function audioIdle(): Promise<void> {
+  for (;;) {
+    const waiting = currentPlayback
+    await waiting
+    if (currentPlayback === waiting) return
+  }
+}
+
+/** Whether a stopped voice session is holding spoken replies back, and which
+ * stop set the hold (so an older stop's turn settling can't lift a newer one). */
+let silenced = false
+let silences = 0
+
+/**
+ * The person ended the voice conversation (a tap on the mic): stop speaking
+ * now, as stopPlayback() does, and drop every reply asked for until `turn` —
+ * the agent turn still under way when they stopped — has settled, so its
+ * answer is shown but not spoken (speech#25). A dropped playText() resolves
+ * `interrupted` at once, with no request and no failure cue. Without a turn
+ * it only stops. startVoiceSession() lifts the hold early.
+ */
+export function endVoiceSession(turn?: PromiseLike<unknown>): void {
+  stopPlayback()
+  if (!turn) return
+  const silence = ++silences
+  silenced = true
+  const lift = () => {
+    if (silences === silence) silenced = false
+  }
+  turn.then(lift, lift)
+}
+
+/** A voice conversation is starting: replies are spoken again, whatever an
+ * earlier endVoiceSession() was still holding back. */
+export function startVoiceSession(): void {
+  silences++
+  silenced = false
 }
 
 /**
@@ -159,8 +200,10 @@ export function audioIdle(): Promise<void> {
  * its last piece ended, otherwise how the piece that stopped it ended.
  */
 export function playText(text: string, observer?: PlaybackObserver): Promise<PlaybackOutcome> {
+  // A reply to a turn the person stopped: the words stay on screen, unspoken.
+  if (silenced) return Promise.resolve('interrupted')
   const request = ++requests
-  const playback = speak(text, observer).then(async (outcome) => {
+  const playback = speak(text, request, observer).then(async (outcome) => {
     // Only the newest request cues: an older one that failed was superseded.
     if (FAILED.has(outcome) && request === requests) await playFailureCue()
     return outcome
@@ -177,7 +220,8 @@ const FAILED: ReadonlySet<PlaybackOutcome> = new Set(['error', 'no_audio', 'time
 const FAILURE_CUE_GAP_MS = 10_000
 /** Upper bound on waiting for the cue to end, should its onended never fire. */
 const FAILURE_CUE_MAX_MS = 1_500
-/** Counts playText() calls, so a superseded failure stays quiet. */
+/** Counts playText() calls, so a superseded reply gives way and its failure
+ * stays quiet. */
 let requests = 0
 let lastCueAt = -Infinity
 let failureCue: string | null = null
@@ -217,6 +261,7 @@ function playFailureCue(): Promise<void> {
     const cap = setTimeout(done, FAILURE_CUE_MAX_MS)
     pendingStops.add(stop)
     el.onplaying = null
+    el.onpause = null
     el.onended = done
     el.onerror = done
     el.play().then(undefined, done)
@@ -261,9 +306,9 @@ function toneWav(tones: [number, number][]): string {
 }
 
 /**
- * The heard-up-to report of the reply stopPlayback() last cut short, or null
- * when there is none — and then clears it, so each cut is reported once, with
- * the next utterance. Null for a reply that played to the end, failed, or was
+ * The heard-up-to report of the reply last cut short (by stopPlayback(), or a
+ * pause from outside), or null when there is none — and then clears it, so
+ * each cut is reported once, with the next utterance. Null for a reply that played to the end, failed, or was
  * replaced by a newer one; a report is also dropped when the next reply's clip
  * loads, since the next utterance answers that one. Hosts that ignore it lose
  * nothing.
@@ -480,6 +525,8 @@ interface Reply {
   live: boolean
   /** The `loads` count when its latest piece was loaded. */
   load: number
+  /** Its entry among the replies remembered for the echo check, once audible. */
+  spoken: Spoken | null
 }
 
 /** The report for a reply cut `playedMs` into `piece` (of `totalMs`). */
@@ -514,12 +561,16 @@ function gapHeard(reply: Reply, piece: SpeechPiece): Heard {
   }
 }
 
-async function speak(text: string, observer?: PlaybackObserver): Promise<PlaybackOutcome> {
+async function speak(
+  text: string,
+  request: number,
+  observer?: PlaybackObserver,
+): Promise<PlaybackOutcome> {
   const pieces = splitForSpeech(text)
   // Only a reply of nothing but whitespace, over the limit, has no pieces; the
   // route would refuse it whole as blank.
   if (pieces.length === 0) return 'no_audio'
-  const reply: Reply = { text, playedMs: 0, totalMs: 0, live: false, load: 0 }
+  const reply: Reply = { text, playedMs: 0, totalMs: 0, live: false, load: 0, spoken: null }
   const fetchPiece = (piece: SpeechPiece) =>
     fetchClip(piece.text, observer?.id, () => {
       // Cut before this piece played. While an earlier piece of the reply is
@@ -528,26 +579,34 @@ async function speak(text: string, observer?: PlaybackObserver): Promise<Playbac
       if (!reply.live) heardReport = gapHeard(reply, piece)
     })
   let next = fetchPiece(pieces[0])
-  for (let i = 0; ; i++) {
-    const got = await next.clip
-    if ('outcome' in got) return got.outcome
-    // A newer reply took the element while this one waited for its piece.
-    if (i > 0 && reply.load !== loads) {
-      URL.revokeObjectURL(got.url)
-      return 'interrupted'
+  try {
+    for (let i = 0; ; i++) {
+      const got = await next.clip
+      if ('outcome' in got) return got.outcome
+      // A newer reply took the element while this one waited for its piece —
+      // or, for the first piece, a newer reply was asked for at all: an older
+      // reply landing late must not cut it off (speech#28).
+      if (i === 0 ? request !== requests : reply.load !== loads) {
+        URL.revokeObjectURL(got.url)
+        return 'interrupted'
+      }
+      reply.spoken ??= remember(text)
+      const last = i === pieces.length - 1
+      // The observer sees the reply's first clip only: once ready, once started.
+      const playing = playClip(got.url, reply, pieces[i], last, i === 0 ? observer : undefined)
+      // Fetch the next piece while this one plays, so they run back to back.
+      if (!last) next = fetchPiece(pieces[i + 1])
+      const outcome = await playing
+      if (last) return outcome
+      if (outcome !== 'ended') {
+        // The reply stops here: the piece after it is never played.
+        next.cancel()
+        return outcome
+      }
     }
-    const last = i === pieces.length - 1
-    // The observer sees the reply's first clip only: once ready, once started.
-    const playing = playClip(got.url, reply, pieces[i], last, i === 0 ? observer : undefined)
-    // Fetch the next piece while this one plays, so they run back to back.
-    if (!last) next = fetchPiece(pieces[i + 1])
-    const outcome = await playing
-    if (last) return outcome
-    if (outcome !== 'ended') {
-      // The reply stops here: the piece after it is never played.
-      next.cancel()
-      return outcome
-    }
+  } finally {
+    // However it ended, it is no longer audible from now.
+    if (reply.spoken) reply.spoken.to = Date.now()
   }
 }
 
@@ -607,8 +666,135 @@ function playClip(
       finish('ended')
     }
     el.onerror = () => finish('error')
+    // A pause the client didn't ask for — a call, Siri, another app taking the
+    // audio — fires neither `ended` nor `error`; without this the reply never
+    // settles and hands-free waits forever (speech#27). It is cut off, like a
+    // barge-in. stopPlayback()'s own pause has already settled the clip; the
+    // pause a clip fires just before `ended` is left to `ended`; and a pause
+    // event arriving once the element plays again is stale.
+    el.onpause = () => {
+      if (settled || liveUrl !== url || el.ended || !el.paused) return
+      heardReport = heard(playedMsOf(el), durationMsOf(el))
+      finish('interrupted')
+    }
     // Autoplay blocked (no unlocked element) or playback failed — don't
     // leak the URL, and settle so callers never hang.
     el.play().then(undefined, () => finish('blocked'))
   })
+}
+
+/**
+ * Echo backstop (conductor#231). With barge-in the mic listens over a reply,
+ * and on a phone speaker the browser's echo cancellation does not always keep
+ * the agent's own voice out: its words come back transcribed as the person's
+ * turn. So each reply that played is remembered — from its first audio until
+ * SPOKEN_MEMORY_MS after it stopped — and the mic drops a transcript that is
+ * the reply heard back.
+ */
+interface Spoken {
+  text: string
+  /** When it stopped being audible (Date.now()), or null while it plays. */
+  to: number | null
+}
+const spokenReplies: Spoken[] = []
+const SPOKEN_MEMORY_MS = 60_000
+/** How long after a reply stopped an utterance starting can still be its echo:
+ * the speaker's output latency plus the detector's lag in noticing speech. */
+const ECHO_TAIL_MS = 500
+
+function remember(text: string): Spoken {
+  forgetSpoken()
+  const spoken: Spoken = { text, to: null }
+  spokenReplies.push(spoken)
+  return spoken
+}
+
+function forgetSpoken() {
+  const old = Date.now() - SPOKEN_MEMORY_MS
+  for (let i = spokenReplies.length - 1; i >= 0; i--) {
+    const to = spokenReplies[i].to
+    if (to !== null && to < old) spokenReplies.splice(i, 1)
+  }
+}
+
+/**
+ * The text of every reply that was audible at any moment from `at` (a
+ * Date.now() time, such as when an utterance began) until now, allowing
+ * ECHO_TAIL_MS for the end of a reply that had just stopped. The candidates
+ * an utterance could be an echo of. A reply that never played is not one.
+ */
+export function spokenSince(at: number): string[] {
+  forgetSpoken()
+  return spokenReplies.filter((s) => s.to === null || s.to >= at - ECHO_TAIL_MS).map((s) => s.text)
+}
+
+/** Fewest words a transcript needs before it can count as an echo, and the
+ * longest run of the reply's words, in order, it must repeat. */
+const ECHO_MIN_WORDS = 3
+/** Share of the transcript's words that must match the reply, in order. */
+const ECHO_SHARE = 0.8
+/** Extra reply words a matching stretch may span: a misheard or dropped word. */
+const ECHO_SLACK_WORDS = 2
+
+/**
+ * Whether `transcript` is one of `replies` heard back rather than the person
+ * speaking. Compared as words — case, punctuation and accents ignored — it
+ * must be at least ECHO_MIN_WORDS long, repeat at least that many of a
+ * reply's words in a row, and match at least ECHO_SHARE of its words, in
+ * order, within one stretch of that reply barely longer than itself. So the
+ * reply cut short ("I could not access it." for "I could not access your chess
+ * game…") is caught, while a one- or two-word answer ("yes", "stop it") never
+ * is, nor an answer that quotes a few of the reply's words among its own
+ * ("move it to Friday", "not the dentist appointment").
+ */
+export function isEcho(transcript: string, replies: readonly string[]): boolean {
+  const heard = speechWords(transcript)
+  if (heard.length < ECHO_MIN_WORDS) return false
+  return replies.some((reply) => echoes(heard, speechWords(reply)))
+}
+
+function speechWords(text: string): string[] {
+  return text
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/['’]/g, '')
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+}
+
+function echoes(heard: string[], said: string[]): boolean {
+  // The longest run of words the two share, in a row.
+  let longest = 0
+  let previous = new Array<number>(said.length + 1).fill(0)
+  for (const word of heard) {
+    const row = new Array<number>(said.length + 1).fill(0)
+    for (let j = 1; j <= said.length; j++) {
+      if (said[j - 1] === word) {
+        row[j] = previous[j - 1] + 1
+        longest = Math.max(longest, row[j])
+      }
+    }
+    previous = row
+  }
+  if (longest < ECHO_MIN_WORDS) return false
+  const need = ECHO_SHARE * heard.length
+  const span = heard.length + ECHO_SLACK_WORDS
+  for (let start = 0; start < said.length; start++) {
+    if (wordsInOrder(heard, said.slice(start, start + span)) >= need) return true
+  }
+  return false
+}
+
+/** How many of `a`'s words appear in `b` in the same order (gaps allowed). */
+function wordsInOrder(a: string[], b: string[]): number {
+  let previous = new Array<number>(b.length + 1).fill(0)
+  for (const word of a) {
+    const row = new Array<number>(b.length + 1).fill(0)
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = b[j - 1] === word ? previous[j - 1] + 1 : Math.max(previous[j], row[j - 1])
+    }
+    previous = row
+  }
+  return previous[b.length]
 }
