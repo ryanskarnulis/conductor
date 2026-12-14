@@ -45,6 +45,15 @@ line-length = 100
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+strict_markers = true
+# Live-eval tags (#309, ../agent-standard/eval-scope.md); keyword args so -m can
+# pick one: -m "app(name='music') or smoke".
+markers = [
+    "smoke: the live-eval smoke set, one case or scenario per main route",
+    "app(name): a plan case whose correct plan reaches this app",
+    "step(kind): a plan case whose correct plan holds this step kind or direct answer",
+    "touches(path): a session scenario that covers this path (one mark per path)",
+]
 
 [tool.mypy]
 python_version = "3.11"

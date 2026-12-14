@@ -39,19 +39,42 @@ backend dev `8301`, vite dev `5174`.
   (`gh pr checks --watch`, then `gh pr merge --squash`). Run `./test.sh`
   before pushing. Deploys via `~/deploy/conductor` clean clones; an `app.yaml`
   change regenerates the gateway too.
-- **Eval gate** (#59, since #75): any change to the planner prompt, the step
-  kinds, compiler/validator, interpreter, narrator, the model, **or any fleet
-  app's `agent:`/`open:`/`glance:` manifest block** runs the plan-level evals
-  (`CONDUCTOR_PLAN_EVALS=1 pytest tests/test_plan_evals.py -v -s`, n=20 per
-  case, #142) and the session evals (`CONDUCTOR_AGENT_EVALS=1
-  CONDUCTOR_FRONTIER_EVALS=1 pytest tests/test_session_evals.py -v -s`),
-  llama-swap up, both under the Wilson gate, and must not regress
-  `docs/agent-evals.md`, which records each plan group's first-try rate
-  beside its score. The held-out set (`tests/held_out_cases.py`,
-  `CONDUCTOR_HELDOUT_EVALS=1`) runs only at milestones and is never tuned
-  against: its misses are reported, never fixed on it. The routing goldens
-  retired at #75. The manifest half is the easy one to forget — the PR that
-  breaks a plan usually lands in another repo.
+- **Eval gate** (#59, since #75; scope per `../agent-standard/eval-scope.md`,
+  #309): run what the change can reach, under the Wilson gate, llama-swap
+  up, and don't regress `docs/agent-evals.md` (each plan group's first-try
+  rate beside its score). **Level 0** (never alters what the model is sent):
+  `tests/test_request_bytes.py` passing unchanged proves it; its canonical
+  turns pin the real planner, narrator and speaker requests. **Level 1**
+  (a validator rule, an interpreter or state-block path some cases reach):
+  the cases tagged with it plus the smoke set, one `-m`. **Any fleet app's
+  `agent:`/`open:`/`glance:` manifest block** is Level 1 here: that app's
+  plan cases plus smoke (the PR that breaks a plan usually lands in another
+  repo). **Level 2** (the planner prompt, step kinds or schema, the
+  narrator's or speaker's prompt): both full suites. **Level 3** (the
+  model, a profile, `agentkit/`, `evalstats.py`, a milestone): every app's.
+  Unsure, take the higher. From `backend/` (from a worktree, also
+  `CONDUCTOR_EVAL_FLEET_DIR=~/workspace`):
+
+  ```bash
+  # Level 1: an app's manifest; plan cases are tagged app(name=…) and
+  # step(kind=…), session scenarios touches(path=…), e.g. touches(path='cards')
+  CONDUCTOR_PLAN_EVALS=1 CONDUCTOR_AGENT_EVALS=1 .venv/bin/pytest \
+      tests/test_plan_evals.py tests/test_session_evals.py \
+      -m "app(name='music') or smoke" -v -s
+  # the smoke set alone (about 8 min on an idle GPU)
+  CONDUCTOR_PLAN_EVALS=1 CONDUCTOR_AGENT_EVALS=1 .venv/bin/pytest \
+      tests/test_plan_evals.py tests/test_session_evals.py -m smoke -v -s
+  # Levels 2-3: everything
+  CONDUCTOR_PLAN_EVALS=1 .venv/bin/pytest tests/test_plan_evals.py -v -s
+  CONDUCTOR_AGENT_EVALS=1 CONDUCTOR_FRONTIER_EVALS=1 \
+      .venv/bin/pytest tests/test_session_evals.py -v -s
+  ```
+
+  Plan cases sample 5 each and add 5 to every case of the group while its
+  pool is undecided, up to 20 (`CONDUCTOR_PLAN_SAMPLES=n` forces n). The
+  held-out set (`tests/held_out_cases.py`, `CONDUCTOR_HELDOUT_EVALS=1`)
+  runs only at milestones and is never tuned against: its misses are
+  reported, never fixed on it.
 
 ## Conventions
 

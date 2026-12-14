@@ -7,8 +7,9 @@ suites under the vendored Wilson gate (#59):
 
 - **Plan-level evals** (`tests/test_plan_evals.py`, below): does the 12B
   compile the right plan? Every routing golden re-labelled as a plan, the
-  S1–S16 scenarios and long plans, per group, at n=20 with each group's
-  first-try rate beside its score; and a held-out set run only at milestones.
+  S1–S16 scenarios and long plans, per group, 5 to 20 samples per case (#309)
+  with each group's first-try rate beside its score; and a held-out set run
+  only at milestones.
 - **Session evals** (`tests/test_session_evals.py`, below): whole multi-turn
   sessions over a fake fleet, checked on the end state and the replies.
 
@@ -19,10 +20,12 @@ included). Full measurement narratives are in this file's git history.
 
 ## The gating rule
 
-Any change to the planner prompt, the step kinds, the compiler or validator,
-the interpreter or narrator, the model, **or any fleet app's
-`agent:`/`open:`/`glance:` manifest block — wherever that PR lands** — runs
-both suites and must not regress them:
+A change runs the evals it can reach (`../agent-standard/eval-scope.md`,
+#309; the levels and commands are in `CLAUDE.md`'s eval gate) and must not
+regress them. A change that moves no pinned byte (`tests/test_request_bytes.py`)
+is Level 0 and runs none. **Any fleet app's `agent:`/`open:`/`glance:`
+manifest block — wherever that PR lands** — is Level 1: that app's plan
+cases plus the smoke set. The full suites:
 
 ```bash
 cd backend
@@ -377,9 +380,11 @@ The cases are:
 - eight long-plan cases (6–10 steps when compiled one thing per step), added
   when the 5-step limit went. They check coverage, not exact shape.
 
-The gate is per group, at 20 samples per case (`CONDUCTOR_PLAN_SAMPLES`,
-default 20 since #142; n=5 read `chess-resign` anywhere from 5/20 to 15/20
-on one day). Red takes evidence: the Wilson upper bound below the floor.
+The gate is per group, its cases pooled. Since #309 each case takes a block
+of 5 and, while the pool is undecided, every case of the group takes another
+5, up to 20 (#142's reason for 20 still holds for close groups: n=5 read
+`chess-resign` anywhere from 5/20 to 15/20 on one day). Red takes evidence:
+the Wilson upper bound below the floor.
 Floors sit a little under the spike's 12B v2 rates. Each group line also
 prints its **first-try** rate: samples right on the planner's first reply,
 before any repair or nudge. Record it beside the score: a validator nudge can
@@ -2924,3 +2929,72 @@ Session evals (`CONDUCTOR_AGENT_EVALS=1 CONDUCTOR_FRONTIER_EVALS=1`):
 **Qwen4 is the default since 2026-12-05**, for every role and the think lane
 (`llamacpp_model`, `conductor_think_model`). The think call now passes its
 role, so the `think` phase's level goes out (`reasoning_effort: xhigh`).
+
+## Eval scope: 5-first plan sampling, tags, a smoke set (#309, 2026-12-14)
+
+Per `../agent-standard/eval-scope.md`. Nothing the model is sent changed.
+
+- **Sampling.** Each plan case takes a block of 5; the group is decided as
+  one pool (`evalstats.decide`); while it is UNDECIDED every case of the
+  group, not only the ones that missed, takes another 5, up to 20.
+  `CONDUCTOR_PLAN_BLOCK_RUNS` (5) and `CONDUCTOR_PLAN_MAX_RUNS` (20) set it;
+  `CONDUCTOR_PLAN_SAMPLES=n` forces a flat n (A/Bs, `eval_campaign.sh`). The
+  held-out set samples the same way as its one pool. The group line now says
+  its decision and `n=…/case`.
+- **Tags.** Plan cases carry `app(name=…)` and `step(kind=…)`, read from
+  their expected shapes; session scenarios carry `touches(path=…)`
+  (`TOUCHES` in `test_session_evals.py`). `-m` picks plan cases inside their
+  groups; each group is pooled over the cases picked.
+- **Smoke set** (`-m smoke`), one per main route, 7 min 40 s on an idle GPU
+  (every case at 5/5, none escalated):
+
+| case | route | why |
+|---|---|---|
+| S1 (session) | a read | the commonest question, end to end: look or ask, the app's answer passed through (#241) |
+| S2 (session) | an ask that writes | plan, delegate, receipt, narrator, claims held to receipts |
+| S9 (session) | a destructive ask's card and tap | the one path where a write waits on the person (#251) |
+| M1 (session) | memory | a fact saved from the person's words, used on another day (#81, #82) |
+| `chess-play` | `open` | the handoff route |
+| `refuse-weather` | a direct answer | decline, out of the fleet |
+| `s3-album-task` | cross-app `{s1}` | data flow between steps (#72); its session S3 is frontier and slow |
+| `s11-undo` | a control step | undo over the ledger (#74) |
+
+- **Level 0** is `tests/test_request_bytes.py`: three canonical turns ("what's
+  due today?", "add a task to water the plants tomorrow", "what did you just
+  do?") through the route and the shipped provider over a fake server, the
+  fixture fleet and a fixed clock, pinned in
+  `tests/fixtures/canonical_turn_requests.jsonl` (planner ×3, narrator ×2,
+  speaker). `CONDUCTOR_UPDATE_FIXTURES=1` re-records.
+
+### The plan suite under the new sampling (qwen4-35b-a3b, `9696488`)
+
+Score and first try, against the 2026-12-04 n=20 run above:
+
+| group | floor | n/case | 5-first | n=20 (2026-12-04) |
+|---|---|---|---|---|
+| golden | 0.8 | 5 | 110, 110 /110 | 439, 433 /440 |
+| cross | 0.8 | 5 | 39, 39 /40 | 157, 156 /160 |
+| ref | 0.85 | 5 | **23, 21 /35** | **101, 94 /140** |
+| control | 0.8 | 5 | 43, 33 /45 | 166, 126 /180 |
+| cards | 0.8 | 5 | 28, 28 /30 | 116, 116 /120 |
+| memory | 0.8 | 5 | 80, 80 /80 | 318, 318 /320 |
+| knowledge | 0.65 | 5 | 15, 15 /15 | 60, 59 /60 |
+| hard | 0.5 | 5 | 4, 4 /5 | 20, 19 /20 |
+| self | 0.55 | 5 | 25, 25 /25 | 100, 100 /100 |
+| mixed | 0.85 | 5 | 50, 45 /50 | 200, 183 /200 |
+| long | 0.7 | 5 | 37, 36 /40 | 152, 152 /160 |
+| stale | 0.8 | 5 | 25, 25 /25 | 100, 100 /100 |
+
+- **500 samples, against 2,000**: every group decided on its first block, so
+  none escalated. Wall time 3 h 29 m, but the GPU was shared with three other
+  apps' eval runs until about 13:05: golden alone took 83 min (p50 47 s per
+  call). The uncontended stretch (cards to stale, 280 samples in 37 min) runs
+  at about 8 s a sample, as on 2026-12-04, so the suite alone is about
+  70 min, against 4 h 34 m.
+- **`ref` is red, as at n=20**: `s7-dennis` 0/5 (never the dentist),
+  `ref-ambiguous` 3/5, `group-finish-garden-tasks` and `group-named-ones` 3/5
+  each (an `ask_user` before the ask), `s6-that-song` 4/5. No group that was
+  green at n=20 is red here.
+- Other misses: `cancel-nothing-running` 3/5 (asks what to cancel, as
+  before), `card-yes-and-more` 3/5, `long-mixed-dentist` 2/5 (drops the
+  pick), `cross-three-reads` and `s14-plan-week` 4/5 each.

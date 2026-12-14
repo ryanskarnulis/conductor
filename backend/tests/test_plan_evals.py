@@ -18,11 +18,21 @@ group's observed rate; ``long`` from this suite's first run.
     cd backend
     CONDUCTOR_PLAN_EVALS=1 .venv/bin/pytest tests/test_plan_evals.py -v -s
 
-``CONDUCTOR_PLAN_SAMPLES`` (default 20, #142) samples each case; ``-k <group>``
-runs one group; ``CONDUCTOR_EVAL_REPORT=path`` appends one JSON line per sample.
+Sampling (#309, ``../agent-standard/eval-scope.md``): every case of a group
+runs a block of 5 and the group is decided as one pool; while that is
+UNDECIDED every case of the group gets another block, up to 20 each
+(``CONDUCTOR_PLAN_BLOCK_RUNS``, ``CONDUCTOR_PLAN_MAX_RUNS``).
+``CONDUCTOR_PLAN_SAMPLES=n`` forces a flat n per case (A/Bs).
+
+Each case is tagged by what a correct plan reaches (``app(name=…)``,
+``step(kind=…)``), and the smoke set is ``smoke``; ``-m`` picks cases within
+their groups (``-m "app(name='music') or smoke"``), each group pooled over the
+cases picked. ``-k <group>`` runs one group; ``CONDUCTOR_EVAL_REPORT=path``
+appends one JSON line per sample.
 
 The held-out set (``held_out_cases.py``) runs only at milestones and is never
-tuned against: ``CONDUCTOR_HELDOUT_EVALS=1`` runs it, gated as one pool.
+tuned against: ``CONDUCTOR_HELDOUT_EVALS=1`` runs it, sampled the same way as
+one pool.
 """
 
 from __future__ import annotations
@@ -33,10 +43,12 @@ import os
 import statistics
 import time
 from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
+from _pytest.mark.expression import Expression
 
 from app.ai import compiler
 from app.ai import plan as plans
@@ -59,8 +71,12 @@ held_out_evals = pytest.mark.skipif(
 WORKSPACE_ROOT = Path(
     os.environ.get("CONDUCTOR_EVAL_FLEET_DIR", str(Path(__file__).resolve().parents[3]))
 )
-# n=5 was too noisy to gate on (#142: chess-resign read 5/20 to 15/20 on one day).
-SAMPLES = int(os.environ.get("CONDUCTOR_PLAN_SAMPLES", "20"))
+# Blocks of 5 while the group's pool is undecided, up to 20 per case (#309):
+# a flat n=5 was too noisy to gate on (#142: chess-resign read 5/20 to 15/20 on
+# one day), so close groups still reach 20 and clear ones stop at 5.
+_FIXED = os.environ.get("CONDUCTOR_PLAN_SAMPLES")
+BLOCK_RUNS = int(_FIXED or os.environ.get("CONDUCTOR_PLAN_BLOCK_RUNS", "5"))
+MAX_RUNS = int(_FIXED or os.environ.get("CONDUCTOR_PLAN_MAX_RUNS", "20"))
 _REPORT = os.environ.get("CONDUCTOR_EVAL_REPORT")
 _INFRA_RETRIES = 3
 
@@ -87,8 +103,75 @@ FLOORS: dict[str, float] = {
 
 ALL: tuple[Case, ...] = CASES + MIXED + LONG
 
+# The smoke set's plan half (#309): one case per main route the session half
+# (``test_session_evals.SMOKE``) doesn't drive. Reasons in docs/agent-evals.md.
+SMOKE: frozenset[str] = frozenset(
+    {
+        "chess-play",  # a handoff: open
+        "refuse-weather",  # a direct answer: decline
+        "s3-album-task",  # cross-app data flow: {s1}
+        "s11-undo",  # a control step
+    }
+)
+
 # The held-out set's one pooled floor, fixed before its first run (#142).
 HELD_OUT_FLOOR = 0.8
+
+
+# --- tags: what ``-m`` reads per case (#309) -------------------------------------------
+
+
+def case_marks(case: Case) -> list[pytest.MarkDecorator]:
+    """A case's tags: each app and step kind a correct plan reaches, and ``smoke``."""
+    marks = [pytest.mark.app(name=app) for app in sorted(case.apps)]
+    marks += [pytest.mark.step(kind=kind) for kind in sorted(case.kinds)]
+    if case.id in SMOKE:
+        marks.append(pytest.mark.smoke)
+    return marks
+
+
+_UNSET = object()
+
+
+def _matcher(marks: Iterable[pytest.Mark]) -> Callable[..., bool]:
+    """Answers a ``-m`` expression's names over ``marks``, as pytest reads an item's."""
+    own = list(marks)
+
+    def match(name: str, /, **kwargs: str | int | bool | None) -> bool:
+        return any(
+            mark.name == name and all(mark.kwargs.get(k, _UNSET) == v for k, v in kwargs.items())
+            for mark in own
+        )
+
+    return match
+
+
+def picked(cases: Iterable[Case], expression: str | None) -> list[Case]:
+    """The cases a ``-m`` expression picks, each read on its own tags."""
+    if not expression:
+        return list(cases)
+    compiled = Expression.compile(expression)
+    return [
+        case
+        for case in cases
+        if compiled.evaluate(_matcher(marked.mark for marked in case_marks(case)))
+    ]
+
+
+def _group_params() -> list[Any]:
+    """One test per group, marked with every tag its cases carry, so ``-m``
+    keeps a group with any case it picks; ``picked`` then runs those alone.
+    (A negation reads the union: ``-m "not smoke"`` drops a group holding a
+    smoke case.)"""
+    params = []
+    for group in FLOORS:
+        tags: dict[tuple[str, tuple[tuple[str, Any], ...]], pytest.MarkDecorator] = {}
+        for case in ALL:
+            if case.group == group:
+                for marked in case_marks(case):
+                    tags[(marked.name, tuple(sorted(marked.kwargs.items())))] = marked
+        params.append(pytest.param(group, id=group, marks=list(tags.values())))
+    return params
 
 
 @pytest.fixture(scope="module")
@@ -213,6 +296,8 @@ class Summary:
     label: str
     passed: int
     runs: int
+    # Samples each case took: 5 when the first block decided the pool (#309).
+    per_case: int
     first_right: int
     valid: int
     first_valid: int
@@ -227,6 +312,7 @@ class Summary:
             label=label,
             passed=sum(row["correct"] for row in rows),
             runs=len(rows),
+            per_case=len(rows) // max(1, len({row["case"] for row in rows})),
             first_right=sum(row["first_right"] for row in rows),
             valid=sum(row["valid"] for row in rows),
             first_valid=sum(row["first_valid"] for row in rows),
@@ -240,7 +326,8 @@ class Summary:
         low, high = wilson_interval(self.passed, self.runs)
         return (
             f"[plan-eval] GROUP {self.label}: {self.passed}/{self.runs} "
-            f"({self.passed / self.runs:.0%}, Wilson {low:.2f}–{high:.2f}, floor {floor}) "
+            f"({self.passed / self.runs:.0%}, Wilson {low:.2f}–{high:.2f}, floor {floor}, "
+            f"{decide(self.passed, self.runs, floor)}, n={self.per_case}/case) "
             f"first-try {self.first_right}/{self.runs} ({self.first_right / self.runs:.0%}) "
             f"valid {self.valid}/{self.runs} first-valid {self.first_valid}/{self.runs} "
             f"third-call {self.third_call}/{self.runs} "
@@ -258,34 +345,81 @@ class Summary:
         )
 
 
-def _run(cases: list[Case], fleet: Fleet, prompt: str, label: str) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    for case in cases:
-        verdicts = []
-        for _ in range(SAMPLES):
-            row = _sample(case, fleet, prompt)
-            rows.append(row)
-            verdicts.append("✓" if row["correct"] else ("✗" if row["valid"] else "∅"))
-            if _REPORT:
-                with open(_REPORT, "a", encoding="utf-8") as handle:
-                    handle.write(json.dumps(row) + "\n")
-        misses = Counter(
-            row["plan"] or "invalid"
-            for row in rows
-            if row["case"] == case.id and not row["correct"]
+Row = dict[str, Any]
+
+
+def sample_pool(
+    cases: Sequence[Case],
+    take: Callable[[Case], Row],
+    floor: float,
+    *,
+    block_runs: int = BLOCK_RUNS,
+    max_runs: int = MAX_RUNS,
+    on_case: Callable[[Case, list[Row]], None] | None = None,
+    on_block: Callable[[int, Decision, list[Row]], None] | None = None,
+) -> list[Row]:
+    """Sample ``cases`` in blocks until their pool decides against ``floor`` (#309).
+
+    Every round gives **every** case another block, never only the cases that
+    missed: the gate reads the pool, and topping up the misses alone would
+    weight it toward them. It stops at a decision (``evalstats.decide``) or at
+    ``max_runs`` per case, where an UNDECIDED pool passes, as in ``run_gate``.
+    Rows come back case by case. ``on_case`` sees a case's rows so far after
+    each of its blocks, ``on_block`` the pool after each round.
+    """
+    if block_runs < 1 or max_runs < 1:
+        raise ValueError("block_runs and max_runs must be >= 1")
+    taken: list[list[Row]] = [[] for _ in cases]
+    done = 0
+    while done < max_runs:
+        size = min(block_runs, max_runs - done)
+        for case, rows in zip(cases, taken, strict=True):
+            rows += [take(case) for _ in range(size)]
+            if on_case is not None:
+                on_case(case, rows)
+        done += size
+        pool = [row for rows in taken for row in rows]
+        decision = decide(sum(row["correct"] for row in pool), len(pool), floor)
+        if on_block is not None:
+            on_block(done, decision, pool)
+        if decision is not Decision.UNDECIDED:
+            break
+    return [row for rows in taken for row in rows]
+
+
+def _run(cases: list[Case], fleet: Fleet, prompt: str, label: str, floor: float) -> list[Row]:
+    def take(case: Case) -> Row:
+        row = _sample(case, fleet, prompt)
+        if _REPORT:
+            with open(_REPORT, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row) + "\n")
+        return row
+
+    def case_line(case: Case, rows: list[Row]) -> None:
+        verdicts = "".join(
+            "✓" if row["correct"] else ("✗" if row["valid"] else "∅") for row in rows
         )
+        misses = Counter(row["plan"] or "invalid" for row in rows if not row["correct"])
         miss = f"  misses: {dict(misses)}" if misses else ""
-        print(f"[plan-eval] {label} {case.id}: {''.join(verdicts)}{miss}")
-    return rows
+        print(f"[plan-eval] {label} {case.id}: {verdicts}{miss}")
+
+    def block_line(done: int, decision: Decision, pool: list[Row]) -> None:
+        passed = sum(row["correct"] for row in pool)
+        print(f"[plan-eval] {label} at {done}/case: {passed}/{len(pool)} {decision}")
+
+    return sample_pool(cases, take, floor, on_case=case_line, on_block=block_line)
 
 
 @plan_evals
-@pytest.mark.parametrize("group", list(FLOORS))
-def test_plan_group(group: str, fleet: Fleet) -> None:
-    prompt = compiler.planner_prompt(fleet)
+@pytest.mark.parametrize("group", _group_params())
+def test_plan_group(group: str, fleet: Fleet, request: pytest.FixtureRequest) -> None:
     cases = [case for case in ALL if case.group == group]
     assert cases, group
-    summary = Summary.of(group, _run(cases, fleet, prompt, group))
+    cases = picked(cases, request.config.getoption("markexpr"))
+    if not cases:
+        pytest.skip(f"-m picks no {group} case")
+    prompt = compiler.planner_prompt(fleet)
+    summary = Summary.of(group, _run(cases, fleet, prompt, group, FLOORS[group]))
     print(summary.line(FLOORS[group]))
     red = summary.verdict(FLOORS[group])
     assert red is None, red
@@ -293,14 +427,14 @@ def test_plan_group(group: str, fleet: Fleet) -> None:
 
 @held_out_evals
 def test_held_out(fleet: Fleet) -> None:
-    """Milestones only; never tuned against (#142). Read per kind, gated as one pool."""
+    """Milestones only; never tuned against (#142). Read per kind, gated and
+    sampled as one pool."""
     prompt = compiler.planner_prompt(fleet)
-    rows: list[dict[str, Any]] = []
+    cases = [case for kind in KINDS for case in HELD_OUT if case.group == kind]
+    rows = _run(cases, fleet, prompt, "held-out", HELD_OUT_FLOOR)
     for kind in KINDS:
-        cases = [case for case in HELD_OUT if case.group == kind]
-        kind_rows = _run(cases, fleet, prompt, f"held-out {kind}")
+        kind_rows = [row for row in rows if row["group"] == kind]
         print(Summary.of(f"held-out {kind}", kind_rows).line(HELD_OUT_FLOOR))
-        rows += kind_rows
     summary = Summary.of("held-out", rows)
     print(summary.line(HELD_OUT_FLOOR))
     red = summary.verdict(HELD_OUT_FLOOR)
@@ -311,10 +445,11 @@ def test_held_out(fleet: Fleet) -> None:
 
 
 def _row(
-    *, correct: bool, valid: bool = True, repaired: bool = False, calls: int = 1
+    *, correct: bool, valid: bool = True, repaired: bool = False, calls: int = 1, case: str = "c"
 ) -> dict[str, Any]:
     first_valid = valid and not repaired
     return {
+        "case": case,
         "correct": correct,
         "valid": valid,
         "first_valid": first_valid,
@@ -349,3 +484,111 @@ def test_the_gate_reads_the_final_score_and_names_the_first_try_rate() -> None:
     missed = [_row(correct=False)] * 20
     red = Summary.of("self", missed).verdict(0.55)
     assert red is not None and "first-try 0/20" in red
+
+
+# --- the sampling (#309): blocks of 5 over the pool, no model ------------------------------
+
+
+def _cases(*ids: str) -> list[Case]:
+    return [Case(case_id, "words", (), "golden") for case_id in ids]
+
+
+def _taker(outcomes: dict[str, list[bool]]) -> Callable[[Case], Row]:
+    """Each case's outcomes in order, then passes."""
+    left = {case: list(seq) for case, seq in outcomes.items()}
+
+    def take(case: Case) -> Row:
+        seq = left.setdefault(case.id, [])
+        return _row(correct=seq.pop(0) if seq else True, case=case.id)
+
+    return take
+
+
+def _per_case(rows: list[Row]) -> dict[str, int]:
+    return dict(Counter(row["case"] for row in rows))
+
+
+def test_a_clear_pool_stops_after_one_block() -> None:
+    rows = sample_pool(_cases("a", "b", "c"), _taker({}), 0.8, block_runs=5, max_runs=20)
+    assert _per_case(rows) == {"a": 5, "b": 5, "c": 5}
+
+
+def test_an_undecided_pool_gives_every_case_another_block() -> None:
+    # 7/10 at floor 0.8 is UNDECIDED; "a" never missed and still gets its block.
+    assert decide(7, 10, 0.8) is Decision.UNDECIDED
+    seen: list[tuple[int, Decision]] = []
+    rows = sample_pool(
+        _cases("a", "b"),
+        _taker({"b": [True, False, True, False, False]}),
+        0.8,
+        block_runs=5,
+        max_runs=20,
+        on_block=lambda done, decision, pool: seen.append((done, decision)),
+    )
+    assert _per_case(rows) == {"a": 10, "b": 10}
+    assert seen == [(5, Decision.UNDECIDED), (10, Decision.ABOVE_FLOOR)]
+    # Case by case, each in the order taken.
+    assert [row["case"] for row in rows] == ["a"] * 10 + ["b"] * 10
+    assert Summary.of("golden", rows).per_case == 10
+
+
+def test_a_pool_red_with_evidence_stops_there() -> None:
+    misses = [True, True, True, False, False] * 4
+    rows = sample_pool(
+        _cases("a", "b"), _taker({"a": misses, "b": misses}), 0.8, block_runs=5, max_runs=20
+    )
+    assert _per_case(rows) == {"a": 10, "b": 10}
+    assert decide(12, 20, 0.8) is Decision.BELOW_FLOOR
+
+
+def test_a_pool_still_undecided_stops_at_the_cap() -> None:
+    misses = [True, True, True, False, False] * 4
+    assert decide(12, 20, 0.7) is Decision.UNDECIDED
+    rows = sample_pool(_cases("a"), _taker({"a": misses}), 0.7, block_runs=5, max_runs=20)
+    assert _per_case(rows) == {"a": 20}
+
+
+def test_a_fixed_n_samples_every_case_n_times() -> None:
+    # CONDUCTOR_PLAN_SAMPLES=n is one block of n: a clear pool still takes n.
+    rows = sample_pool(_cases("a", "b"), _taker({}), 0.8, block_runs=20, max_runs=20)
+    assert _per_case(rows) == {"a": 20, "b": 20}
+    # A cap that isn't a multiple of the block ends on a short block.
+    assert decide(3, 5, 0.8) is Decision.UNDECIDED
+    rows = sample_pool(_cases("a"), _taker({"a": [False] * 2}), 0.8, block_runs=5, max_runs=7)
+    assert _per_case(rows) == {"a": 7}
+
+
+# --- the tags (#309) -----------------------------------------------------------------------
+
+
+def test_every_case_is_tagged_and_every_smoke_case_exists() -> None:
+    ids = {case.id for case in ALL}
+    assert len(ids) == len(ALL)
+    assert SMOKE <= ids
+    for case in ALL + HELD_OUT:
+        assert case.kinds, case.id
+
+
+def test_a_manifest_level_one_picks_that_apps_cases_and_the_smoke_set() -> None:
+    chosen = {case.id for case in picked(ALL, "app(name='music') or smoke")}
+    music = {case.id for case in ALL if "music" in case.apps}
+    assert chosen == music | SMOKE
+    assert {"music-sort", "s3-album-task", "long-three-albums", "chess-play"} <= chosen
+    assert "chess-move" not in chosen and "tasks-due" not in chosen
+    assert {case.id for case in picked(ALL, "step(kind='open') and app(name='chess')")} >= {
+        "chess-play",
+        "stale-chess-recalled",
+    }
+    assert picked(ALL, "") == list(ALL)
+
+
+def test_a_group_carries_its_cases_tags() -> None:
+    params = {param.id: param for param in _group_params()}
+    assert list(params) == list(FLOORS)
+    golden = {(mark.name, tuple(mark.kwargs.items())) for mark in params["golden"].marks}
+    assert ("app", (("name", "chess"),)) in golden
+    assert ("step", (("kind", "decline"),)) in golden
+    assert ("smoke", ()) in golden
+    assert ("smoke", ()) not in {
+        (mark.name, tuple(mark.kwargs.items())) for mark in params["knowledge"].marks
+    }
