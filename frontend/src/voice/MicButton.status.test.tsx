@@ -22,6 +22,10 @@ vi.mock('./tts', () => ({
   audioIdle: vi.fn(async () => {}),
   stopPlayback: vi.fn(),
   takeHeard: vi.fn(() => null),
+  startVoiceSession: vi.fn(),
+  endVoiceSession: vi.fn(),
+  spokenSince: vi.fn(() => []),
+  isEcho: vi.fn(() => false),
 }))
 
 const DOWN = 'Voice is down right now — try again in a bit'
