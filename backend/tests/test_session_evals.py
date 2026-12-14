@@ -792,9 +792,10 @@ TOUCHES: dict[str, tuple[str, ...]] = {
     "R7": ("tasks", "read", "relay", "delegate_threads"),
 }
 
-# The smoke set's session half (#309): a write narrated from its receipt, and a
-# destructive ask's card and tap. The plan half is ``test_plan_evals.SMOKE``.
-SMOKE: frozenset[str] = frozenset({"S2", "S9"})
+# The smoke set's session half (#309): a read passed through, a write narrated
+# from its receipt, a destructive ask's card and tap, and a saved fact used
+# another day. The plan half is ``test_plan_evals.SMOKE``.
+SMOKE: frozenset[str] = frozenset({"S1", "S2", "S9", "M1"})
 
 
 def scenario_marks(scenario: Scenario) -> list[pytest.MarkDecorator]:

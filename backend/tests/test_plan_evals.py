@@ -107,12 +107,10 @@ ALL: tuple[Case, ...] = CASES + MIXED + LONG
 # (``test_session_evals.SMOKE``) doesn't drive. Reasons in docs/agent-evals.md.
 SMOKE: frozenset[str] = frozenset(
     {
-        "tasks-due",  # a read: look or ask tasks
         "chess-play",  # a handoff: open
         "refuse-weather",  # a direct answer: decline
         "s3-album-task",  # cross-app data flow: {s1}
         "s11-undo",  # a control step
-        "memory-remember",  # conductor's own memory app
     }
 )
 
@@ -576,7 +574,7 @@ def test_a_manifest_level_one_picks_that_apps_cases_and_the_smoke_set() -> None:
     music = {case.id for case in ALL if "music" in case.apps}
     assert chosen == music | SMOKE
     assert {"music-sort", "s3-album-task", "long-three-albums", "chess-play"} <= chosen
-    assert "chess-move" not in chosen and "knowledge-egg" not in chosen
+    assert "chess-move" not in chosen and "tasks-due" not in chosen
     assert {case.id for case in picked(ALL, "step(kind='open') and app(name='chess')")} >= {
         "chess-play",
         "stale-chess-recalled",

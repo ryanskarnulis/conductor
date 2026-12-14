@@ -61,7 +61,7 @@ backend dev `8301`, vite dev `5174`.
   CONDUCTOR_PLAN_EVALS=1 CONDUCTOR_AGENT_EVALS=1 .venv/bin/pytest \
       tests/test_plan_evals.py tests/test_session_evals.py \
       -m "app(name='music') or smoke" -v -s
-  # the smoke set alone (about 15-20 min)
+  # the smoke set alone (about 8 min on an idle GPU)
   CONDUCTOR_PLAN_EVALS=1 CONDUCTOR_AGENT_EVALS=1 .venv/bin/pytest \
       tests/test_plan_evals.py tests/test_session_evals.py -m smoke -v -s
   # Levels 2-3: everything
