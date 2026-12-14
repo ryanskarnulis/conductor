@@ -26,6 +26,7 @@ button that hangs a page for five minutes would be a bug rather than patience.
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+from urllib.parse import quote, unquote
 
 import httpx
 import structlog
@@ -85,23 +86,42 @@ def _app_with_actions(fleet: Fleet, name: str) -> FleetApp:
     return app
 
 
-def _target(app: FleetApp, path: str) -> str:
+def _raw_segments(request: Request, path: str) -> list[str]:
+    """The action path's segments, still percent-encoded as the browser sent them.
+
+    The decoded ``path`` cannot tell ``AC%2FDC`` (one name) from ``AC/DC`` (two
+    segments), so the split is made on the raw request path. Falls back to the
+    decoded path when the server did not provide one.
+    """
+    raw = request.scope.get("raw_path")
+    if isinstance(raw, bytes):
+        text = raw.decode("latin-1").split("?", 1)[0]
+        marker = "/actions/"
+        at = text.find(marker)
+        if at != -1:
+            return [part for part in text[at + len(marker) :].split("/") if part]
+    return [quote(part, safe="") for part in path.split("/") if part]
+
+
+def _target(app: FleetApp, segments: list[str]) -> str:
     """The URL to call, or a 400 if the path tries to leave the declared prefix.
 
-    ``path`` arrives from the browser, so it is checked rather than trusted:
+    ``segments`` come from the browser, so they are checked rather than trusted:
     every segment must be an ordinary name. ``..`` is the whole attack — httpx
     would happily normalize ``/api/sorting/../agent/conversations`` into a
-    surface the app never opened.
+    surface the app never opened. The check is on the decoded name, so
+    ``%2e%2e`` is caught too, and each segment is then encoded again so a ``/``,
+    ``?``, ``#`` or ``%`` in a name stays inside its one segment.
     """
-    trimmed = path.strip("/")
-    segments = [segment for segment in trimmed.split("/") if segment]
-    if any(segment == ".." for segment in segments):
+    names = [unquote(segment) for segment in segments]
+    if any(name == ".." for name in names):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="an action path cannot climb out of the declared prefix",
         )
     base = app.actions_base_url
-    return f"{base}/{'/'.join(segments)}" if segments else base
+    encoded = "/".join(quote(name, safe="") for name in names)
+    return f"{base}/{encoded}" if names else base
 
 
 @router.api_route(
@@ -123,7 +143,7 @@ async def proxy_action(
     it here would only make the page guess at what happened.
     """
     app = _app_with_actions(fleet, app_name)
-    url = _target(app, path)
+    url = _target(app, _raw_segments(request, path))
     body = await request.body()
     if len(body) > _MAX_BODY_BYTES:
         raise HTTPException(

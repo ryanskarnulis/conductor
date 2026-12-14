@@ -40,6 +40,12 @@ interface UseSortPass {
   retry: () => void
 }
 
+/** The app itself answered, so the filing did not happen. Anything else (the
+ * proxy's 504 on a slow app, a 502, a dropped connection) leaves it unknown. */
+function outcomeUnknown(e: unknown): boolean {
+  return !(e instanceof ApiError) || e.status >= 500
+}
+
 function failure(e: unknown): string {
   if (e instanceof ApiError) {
     const detail = (e.body as { detail?: unknown } | null)?.detail
@@ -132,7 +138,30 @@ export function useSortPass(
           }),
         )
       } catch (e: unknown) {
-        setError(failure(e))
+        let message = failure(e)
+        if (outcomeUnknown(e)) {
+          // The filing may have landed after the answer was given up on. Read the
+          // worklist before offering a retry, so what is on screen is the truth
+          // and the retry is not refused with "nothing is waiting".
+          try {
+            const fresh = await getWorklist()
+            setStatus(fresh)
+            const waiting = fresh.next_up.find((group) => group.artist === current.artist)
+            const before = current.tracks
+            if (waiting === undefined || waiting.tracks < before) {
+              message = `${message} It went through all the same: the list below is up to date.`
+              if (waiting === undefined) {
+                setOpenedArtist(null)
+                setOpened(null)
+              } else {
+                setAttempt((n) => n + 1)
+              }
+            }
+          } catch {
+            // Could not look either; the original failure stands.
+          }
+        }
+        setError(message)
       } finally {
         setBusy(false)
       }
