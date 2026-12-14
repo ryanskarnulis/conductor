@@ -7,8 +7,9 @@ suites under the vendored Wilson gate (#59):
 
 - **Plan-level evals** (`tests/test_plan_evals.py`, below): does the 12B
   compile the right plan? Every routing golden re-labelled as a plan, the
-  S1–S16 scenarios and long plans, per group, at n=20 with each group's
-  first-try rate beside its score; and a held-out set run only at milestones.
+  S1–S16 scenarios and long plans, per group, 5 to 20 samples per case (#309)
+  with each group's first-try rate beside its score; and a held-out set run
+  only at milestones.
 - **Session evals** (`tests/test_session_evals.py`, below): whole multi-turn
   sessions over a fake fleet, checked on the end state and the replies.
 
@@ -19,10 +20,12 @@ included). Full measurement narratives are in this file's git history.
 
 ## The gating rule
 
-Any change to the planner prompt, the step kinds, the compiler or validator,
-the interpreter or narrator, the model, **or any fleet app's
-`agent:`/`open:`/`glance:` manifest block — wherever that PR lands** — runs
-both suites and must not regress them:
+A change runs the evals it can reach (`../agent-standard/eval-scope.md`,
+#309; the levels and commands are in `CLAUDE.md`'s eval gate) and must not
+regress them. A change that moves no pinned byte (`tests/test_request_bytes.py`)
+is Level 0 and runs none. **Any fleet app's `agent:`/`open:`/`glance:`
+manifest block — wherever that PR lands** — is Level 1: that app's plan
+cases plus the smoke set. The full suites:
 
 ```bash
 cd backend
@@ -377,9 +380,11 @@ The cases are:
 - eight long-plan cases (6–10 steps when compiled one thing per step), added
   when the 5-step limit went. They check coverage, not exact shape.
 
-The gate is per group, at 20 samples per case (`CONDUCTOR_PLAN_SAMPLES`,
-default 20 since #142; n=5 read `chess-resign` anywhere from 5/20 to 15/20
-on one day). Red takes evidence: the Wilson upper bound below the floor.
+The gate is per group, its cases pooled. Since #309 each case takes a block
+of 5 and, while the pool is undecided, every case of the group takes another
+5, up to 20 (#142's reason for 20 still holds for close groups: n=5 read
+`chess-resign` anywhere from 5/20 to 15/20 on one day). Red takes evidence:
+the Wilson upper bound below the floor.
 Floors sit a little under the spike's 12B v2 rates. Each group line also
 prints its **first-try** rate: samples right on the planner's first reply,
 before any repair or nudge. Record it beside the score: a validator nudge can

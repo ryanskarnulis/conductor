@@ -188,6 +188,31 @@ class Case:
         """The turn before left a card waiting (``Checks.asked``)."""
         return "pending" in self.refs
 
+    @property
+    def apps(self) -> frozenset[str]:
+        """Every app a correct plan may reach: the case's tags (#309)."""
+        found: set[str] = set()
+        for expect in self.expect:
+            if isinstance(expect, Shape):
+                found.update(m.app for m in expect.steps if m.app is not None)
+            else:
+                found.update(c.app for c in expect.covers if c.app is not None)
+        return frozenset(found)
+
+    @property
+    def kinds(self) -> frozenset[str]:
+        """Every step kind or direct answer a correct plan may hold (#309)."""
+        found: set[str] = set()
+        for expect in self.expect:
+            if isinstance(expect, Long):
+                found.update(kind for c in expect.covers for kind in c.kinds)
+            elif not expect.steps:
+                found.add(_ANSWERS.get(expect.say, expect.say))
+            else:
+                for m in expect.steps:
+                    found.update((m.do,) if isinstance(m.do, str) else m.do)
+        return frozenset(found)
+
 
 _TODAY = date(2026, 11, 5)
 _HEADER = "[State at the start of this turn — written by conductor, not the person]"

@@ -21,6 +21,11 @@ Two runs share every scenario, check and driver (``session_harness.py``,
     CONDUCTOR_AGENT_EVALS=1 CONDUCTOR_FRONTIER_EVALS=1 \\
         .venv/bin/pytest tests/test_session_evals.py -v -s -k live
 
+Each live scenario is tagged with the paths it covers (``TOUCHES``, one
+``touches(path=…)`` mark per path) and the smoke set is marked ``smoke``
+(#309, ``../agent-standard/eval-scope.md``), so a Level 1 run is one ``-m``:
+``-m "touches(path='cards') or smoke"``.
+
 The baseline is in ``docs/agent-evals.md`` ("Session evals").
 """
 
@@ -732,16 +737,83 @@ def _record(scenario: Scenario, result: Any, samples: list[Sample], tier: str) -
             handle.write(json.dumps(line) + "\n")
 
 
+# The paths each scenario covers (#309): an app it reaches (tasks, music,
+# chess), or a part of conductor: read (look or ask-to-read), relay (an app's
+# answer passed through, #241), write (an app write and its receipt), narrator,
+# speaker (a direct answer: chat, self, knowledge, decline), voice, cross ({sN}
+# between steps), jobs, cards (a question waiting on a tap), control (stop,
+# cancel, amend, undo, a spoken correction), app_question (an app asking back),
+# memory (saved facts), recall (and matches), timeline (the quiet gap),
+# incognito, threads (side threads), delegate_threads (#262), barge_in, think.
+TOUCHES: dict[str, tuple[str, ...]] = {
+    "S1": ("tasks", "read", "relay"),
+    "S1v": ("tasks", "read", "relay", "voice"),
+    "S2": ("tasks", "write", "narrator"),
+    "S2r": ("tasks", "write", "narrator", "delegate_threads"),
+    "S3": ("music", "tasks", "write", "cross", "jobs", "narrator"),
+    "S4": ("music", "write", "jobs", "narrator"),
+    "S5": ("tasks", "read", "recall", "timeline"),
+    "S6": ("music", "write", "recall", "timeline", "narrator"),
+    "S7": ("tasks", "write", "voice", "narrator"),
+    "S8": ("speaker", "timeline"),
+    "S9": ("tasks", "write", "cards", "narrator"),
+    "S10": ("music", "write", "control", "jobs"),
+    "S11": ("music", "tasks", "write", "cross", "control", "cards", "narrator"),
+    "S12": ("chess", "read"),
+    "S13": ("tasks", "music", "read", "relay", "narrator"),
+    "S14": ("tasks", "think", "cards", "write", "jobs"),
+    "S15": ("music", "tasks", "cross", "app_question", "narrator"),
+    "S15p": ("music", "tasks", "write", "cross", "app_question", "cards", "narrator"),
+    "S16": ("tasks", "write", "speaker", "narrator"),
+    "M1": ("memory", "timeline", "speaker"),
+    "M2": ("memory", "recall", "timeline", "speaker"),
+    "M3": ("memory", "tasks", "write", "timeline", "narrator"),
+    "T1": ("tasks", "recall", "timeline", "speaker", "relay"),
+    "T2": ("incognito", "memory", "recall", "speaker"),
+    "TH1": ("threads", "tasks", "write", "narrator"),
+    "TH2": ("threads", "incognito", "tasks", "write", "narrator"),
+    "BI1": ("tasks", "read", "relay", "voice", "barge_in", "speaker"),
+    "BI2": ("tasks", "write", "voice", "barge_in", "cards", "control", "narrator"),
+    "BI3": ("tasks", "write", "voice", "control", "narrator"),
+    "Q1": ("tasks", "write", "cards", "narrator"),
+    "Q2": ("tasks", "write", "read", "relay", "cards", "narrator"),
+    "Q3": ("music", "tasks", "write", "app_question", "cards", "narrator"),
+    "Q4": ("tasks", "write", "cards", "narrator"),
+    "Q5": ("music", "tasks", "write", "cross", "app_question", "cards", "read", "narrator"),
+    "Q6": ("tasks", "write", "cards", "narrator"),
+    "W1": ("speaker",),
+    "W2": ("speaker",),
+    "R1": ("tasks", "read", "relay"),
+    "R2": ("tasks", "read", "relay"),
+    "R3": ("tasks", "read", "relay", "voice"),
+    "R4": ("music", "tasks", "write", "cross", "read", "relay", "narrator"),
+    "R5": ("tasks", "write", "relay", "narrator"),
+    "R6": ("tasks", "write", "read", "relay", "narrator"),
+    "R7": ("tasks", "read", "relay", "delegate_threads"),
+}
+
+# The smoke set's session half (#309): a write narrated from its receipt, and a
+# destructive ask's card and tap. The plan half is ``test_plan_evals.SMOKE``.
+SMOKE: frozenset[str] = frozenset({"S2", "S9"})
+
+
+def scenario_marks(scenario: Scenario) -> list[pytest.MarkDecorator]:
+    marks = [pytest.mark.touches(path=path) for path in TOUCHES[scenario.id]]
+    if scenario.id in SMOKE:
+        marks.append(pytest.mark.smoke)
+    if scenario.known_red:
+        marks.append(pytest.mark.xfail(reason=scenario.known_red, strict=False))
+    return marks
+
+
 def _live_params(tier: str) -> list[Any]:
-    return [
-        pytest.param(
-            s,
-            id=s.id,
-            marks=[pytest.mark.xfail(reason=s.known_red, strict=False)] if s.known_red else [],
-        )
-        for s in SCENARIOS
-        if s.tier == tier
-    ]
+    return [pytest.param(s, id=s.id, marks=scenario_marks(s)) for s in SCENARIOS if s.tier == tier]
+
+
+def test_every_scenario_is_tagged() -> None:
+    assert set(TOUCHES) == {s.id for s in SCENARIOS}
+    assert all(TOUCHES.values())
+    assert SMOKE <= {s.id for s in SCENARIOS if s.tier == "gate"}
 
 
 @pytest.mark.skipif(not _LIVE, reason="session evals run the real model: CONDUCTOR_AGENT_EVALS=1")
