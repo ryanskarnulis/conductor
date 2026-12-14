@@ -126,6 +126,35 @@ def test_a_path_cannot_climb_out_of_the_prefix(client: TestClient) -> None:
     assert forwarded == [], "nothing was forwarded"
 
 
+@pytest.mark.parametrize(
+    ("sent", "forwarded_path"),
+    [
+        ("AC%2FDC", "/api/sorting/artists/AC%2FDC"),
+        ("What%3F", "/api/sorting/artists/What%3F"),
+        ("C%23 Minor", "/api/sorting/artists/C%23%20Minor"),
+        ("100%25", "/api/sorting/artists/100%25"),
+    ],
+)
+def test_an_artist_name_stays_one_path_segment(
+    client: TestClient, upstream: list[httpx.Request], sent: str, forwarded_path: str
+) -> None:
+    """The path arrives decoded, so `AC/DC` would split and `?` would start a query."""
+    response = client.get(f"/api/fleet/music/actions/artists/{sent}")
+
+    assert response.status_code == 200
+    assert upstream[0].url.raw_path.decode() == forwarded_path
+
+
+def test_a_double_encoded_climb_is_not_a_climb(
+    client: TestClient, upstream: list[httpx.Request]
+) -> None:
+    """`%252e%252e` is the literal name `%2e%2e`, which stays one inert segment."""
+    response = client.get("/api/fleet/music/actions/%252e%252e/agent")
+
+    assert response.status_code == 200
+    assert upstream[0].url.raw_path.decode() == "/api/sorting/%252e%252e/agent"
+
+
 def test_the_app_s_own_refusal_reaches_the_page(client: TestClient) -> None:
     """A 422 saying "that artist is already sorted" is the app's answer to the
     person; rewriting it here would only make the page guess."""

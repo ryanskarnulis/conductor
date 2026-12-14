@@ -7,20 +7,21 @@ import type { Filing, SortStatus } from '../types/sort'
 // the first app in the fleet a foreign page can write to.
 const ACTIONS = '/api/fleet/music/actions'
 
-// These calls are a local file move, not a model turn. If one has not answered
-// in a few seconds something is wrong, and a person waiting on a button should
-// be told so rather than watching it spin.
-const ACTION_TIMEOUT_MS = 10_000
+// No limit of its own. The proxy's read timeout (`_READ_TIMEOUT`, 30 s) decides
+// when music has not answered and says so with a 504; a shorter page limit gave
+// up while the filing could still land, and the person's retry was then refused.
+// `null` also keeps apiClient's own 30 s default from becoming that limit.
+const NO_PAGE_DEADLINE = null
 
 export async function getWorklist(signal?: AbortSignal): Promise<SortStatus> {
-  const res = await apiClient(`${ACTIONS}/`, { signal, timeoutMs: ACTION_TIMEOUT_MS })
+  const res = await apiClient(`${ACTIONS}/`, { signal, timeoutMs: NO_PAGE_DEADLINE })
   return (await res.json()) as SortStatus
 }
 
 export async function openGroup(artist: string, signal?: AbortSignal): Promise<SortStatus> {
   const res = await apiClient(`${ACTIONS}/artists/${encodeURIComponent(artist)}`, {
     signal,
-    timeoutMs: ACTION_TIMEOUT_MS,
+    timeoutMs: NO_PAGE_DEADLINE,
   })
   return (await res.json()) as SortStatus
 }
@@ -31,7 +32,7 @@ export async function fileSongs(filing: Filing, signal?: AbortSignal): Promise<S
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(filing),
     signal,
-    timeoutMs: ACTION_TIMEOUT_MS,
+    timeoutMs: NO_PAGE_DEADLINE,
   })
   return (await res.json()) as SortStatus
 }

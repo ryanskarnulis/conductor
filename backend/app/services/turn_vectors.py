@@ -6,12 +6,15 @@ when it closes (:func:`app.services.memory.embed_pending`) and its vector kept
 in ``ledger_turn_vectors``; a query is embedded on demand and compared with a
 dot product in pure Python (the vectors are L2-normalised).
 
-**Optional, and never in a turn's way.** The service is off
-(``CONDUCTOR_EMBEDDINGS``), down, slow or erroring: every call here answers
-``None`` and memory uses word overlap alone, with a structlog line. After a
-failure the service is left alone for :data:`RETRY_S` (no turn pays a timeout
-twice a minute); the turns it couldn't embed are embedded by a later close or
-the backfill (``scripts/embed_turns.py``).
+**Optional, and never a failed turn.** The service is off
+(``CONDUCTOR_EMBEDDINGS``), unreachable or erroring: every call here answers
+``None`` and memory uses word overlap alone, with a structlog line. **A slow
+service is waited for** (#295: it shares the CPU with the model during a turn,
+and the fleet has no time limits): calls have no read limit, only a short
+connect one. Only an unreachable service (refused, no route, dropped, 502-504)
+is left alone for :data:`RETRY_S`, so no turn pays a connect wait for each of
+its calls; the turns it couldn't embed are embedded by a later close or the
+backfill (``scripts/embed_turns.py``).
 
 **What is sent.** Only indexed turns' words and touched titles, never an
 incognito or forgotten turn's (:func:`app.services.memory.embed_pending`
@@ -39,7 +42,7 @@ from sqlalchemy.orm import Session
 
 from app.ai import incognito, memory
 from app.ai.embeddings import (
-    QUERY_TIMEOUT,
+    EMBED_TIMEOUT,
     Embedded,
     Embedder,
     Embeds,
@@ -53,8 +56,12 @@ logger = structlog.get_logger(__name__)
 
 # The newest embedded turns a query is compared with: bounded like every read.
 VECTORS_SCANNED = 2000
-# After a failure, how long the service is left alone (the backfill ignores it).
-RETRY_S = 60.0
+# After finding the service unreachable, how long it is left alone (the
+# backfill ignores it). Refused is instant and a dead host costs one connect wait
+# (0.5 s), so this only spares a turn's several calls from paying it each; short
+# because a restarted service is back in ~1 s and every second of rest is a
+# second of keyword-only recall.
+RETRY_S = 10.0
 
 _down_until = 0.0
 
@@ -87,7 +94,8 @@ def embed(
     texts: Sequence[str], *, timeout: httpx.Timeout, patient: bool = False
 ) -> Embedded | None:
     """Vectors for ``texts``, or ``None`` when the service is off, resting or
-    fails (which rests it, unless ``patient``: the backfill's own retries)."""
+    can't be reached (which rests it, unless ``patient``: the backfill's own
+    retries). A slow answer is waited for; a bad one fails this call only."""
     global _down_until
     client = embedder()
     if client is None or not texts or (resting() and not patient):
@@ -95,7 +103,7 @@ def embed(
     try:
         return client.embed(texts, timeout=timeout)
     except EmbeddingsUnavailable as exc:
-        if not patient:
+        if exc.unreachable and not patient:
             _down_until = time.monotonic() + RETRY_S
         logger.info("memory_embeddings_unavailable", reason=str(exc), texts=len(texts))
         return None
@@ -161,7 +169,7 @@ def cosines(db: Session, query: str) -> dict[int, float] | None:
     ).all()
     if len(rows) < memory.MIN_VECTOR_CORPUS:
         return None
-    embedded = embed([query_text(query)], timeout=QUERY_TIMEOUT)
+    embedded = embed([query_text(query)], timeout=EMBED_TIMEOUT)
     if embedded is None:
         return None
     wanted = embedded.vectors[0]

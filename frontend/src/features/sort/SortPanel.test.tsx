@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { fileSongs, getWorklist, openGroup } from '../../api/sort'
+import { ApiError } from '../../api/client'
 import type { SortStatus } from '../../types/sort'
 import { SortPanel } from './SortPanel'
 
@@ -241,5 +242,41 @@ describe('keeping up with the conversation', () => {
     view.rerender(<SortPanel onFiled={vi.fn()} onDismiss={vi.fn()} syncKey={2} />)
 
     expect(await screen.findByText('Matroda')).toBeInTheDocument()
+  })
+
+  it('re-reads the worklist after a gateway failure, and says when the filing went through', async () => {
+    mockFile.mockRejectedValue(new ApiError(504, { detail: 'music did not answer in time' }))
+    mockWorklist
+      .mockResolvedValueOnce(status())
+      .mockResolvedValueOnce(status({ next_up: [{ artist: 'Matroda', tracks: 2, titles: ['Get Down'], tags_say: [] }] }))
+    panel()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Dubstep' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/went through all the same/)
+    expect(mockWorklist).toHaveBeenCalledTimes(2)
+    expect(await screen.findByText('Matroda')).toBeInTheDocument()
+  })
+
+  it('says plainly that it did not go through when the re-read shows the group still waiting', async () => {
+    mockFile.mockRejectedValue(new ApiError(504, { detail: 'music did not answer in time' }))
+    panel()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Dubstep' }))
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('music did not answer in time')
+    expect(alert).not.toHaveTextContent(/went through/)
+    expect(mockWorklist).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not re-read after the app itself refused', async () => {
+    mockFile.mockRejectedValue(new ApiError(422, { detail: 'nothing by Zeds Dead is waiting' }))
+    panel()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Dubstep' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('nothing by Zeds Dead')
+    expect(mockWorklist).toHaveBeenCalledTimes(1)
   })
 })

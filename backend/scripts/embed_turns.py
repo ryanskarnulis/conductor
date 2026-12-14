@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import sys
 
-from app.ai.embeddings import BATCH_TIMEOUT, query_text
+from app.ai.embeddings import EMBED_TIMEOUT, query_text
 from app.config import get_settings
 from app.db.session import SessionLocal
 from app.services import memory, turn_vectors
@@ -28,7 +28,7 @@ def main() -> int:
     if not get_settings().conductor_embeddings:
         print("CONDUCTOR_EMBEDDINGS is off: nothing to do", file=sys.stderr)
         return 2
-    probe = turn_vectors.embed([query_text("probe")], timeout=BATCH_TIMEOUT, patient=True)
+    probe = turn_vectors.embed([query_text("probe")], timeout=EMBED_TIMEOUT, patient=True)
     if probe is None:
         print(f"no answer from {get_settings().embeddings_base_url}", file=sys.stderr)
         return 1

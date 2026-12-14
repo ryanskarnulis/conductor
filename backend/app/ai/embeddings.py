@@ -7,9 +7,12 @@ no prompt prefix; the model wants an asymmetric pair, so the client builds
 them: :func:`query_text` for what is searched for, :func:`document_text` for
 a turn. Plain httpx, no SDK. Same as PCC's ``app/ai/embeddings.py``.
 
-The service is optional: any failure (refused, slow, a non-200, a body that
+The service is optional: any failure (refused, off, a non-200, a body that
 doesn't parse) is one :class:`EmbeddingsUnavailable`, which memory turns into
-word overlap alone (:mod:`app.services.turn_vectors`).
+word overlap alone (:mod:`app.services.turn_vectors`). **Slow is not a failure**
+(#295): the service shares the CPU with the model, so a call during a turn
+waits as long as the service needs; only a short connect limit says
+"unreachable".
 """
 
 from __future__ import annotations
@@ -20,15 +23,14 @@ from typing import Protocol
 
 import httpx
 
-# A query a turn waits on: the service answers in ~10 ms warm, so 0.3 s is
-# slack for a busy box and still a cost nobody notices when it is down.
-QUERY_TIMEOUT = httpx.Timeout(0.3, connect=0.2)
-# Embedding the turns that just closed, on the response's path: a few short texts.
-INDEX_TIMEOUT = httpx.Timeout(1.0, connect=0.2)
-# The backfill, off any turn's path: a cold service and a big batch.
-BATCH_TIMEOUT = httpx.Timeout(120.0, connect=2.0)
+# Every call, a turn's or the backfill's: no read limit (the fleet's no-time-limits
+# rule, 2026-12-04; the CPU is shared with the model, so a call can be slow and
+# still answer), and a short connect limit so "unreachable" is known at once.
+EMBED_TIMEOUT = httpx.Timeout(None, connect=0.5)
 # Texts per request in the backfill.
 BATCH_SIZE = 16
+# Statuses that say the service is not there (off, loading, behind a dead proxy).
+UNREACHABLE_STATUSES = frozenset({502, 503, 504})
 
 
 def query_text(query: str) -> str:
@@ -42,7 +44,16 @@ def document_text(text: str) -> str:
 
 
 class EmbeddingsUnavailable(Exception):
-    """No usable vectors: the service is down, slow, or answered nonsense."""
+    """No usable vectors: the service is down or answered nonsense.
+
+    ``unreachable`` says it isn't there at all (refused, no route, dropped, off
+    or loading), as opposed to an answer that was no use: only the first leaves
+    the service alone for a while (:data:`app.services.turn_vectors.RETRY_S`).
+    """
+
+    def __init__(self, reason: str, *, unreachable: bool = False) -> None:
+        super().__init__(reason)
+        self.unreachable = unreachable
 
 
 @dataclass(frozen=True)
@@ -71,13 +82,20 @@ class Embedder:
             raise EmbeddingsUnavailable("nothing to embed")
         try:
             response = self._client.post(self._url, json={"input": list(texts)}, timeout=timeout)
+            if response.status_code in UNREACHABLE_STATUSES:
+                raise EmbeddingsUnavailable(f"HTTP {response.status_code}", unreachable=True)
             response.raise_for_status()
             body = response.json()
             data = sorted(body["data"], key=lambda item: item["index"])
             vectors = [[float(x) for x in item["embedding"]] for item in data]
             model = str(body["model"])
+        except EmbeddingsUnavailable:
+            raise
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
-            raise EmbeddingsUnavailable(f"{type(exc).__name__}: {exc}") from exc
+            # A connection that won't open or drops mid-call is the service
+            # being gone; a read timeout can't happen (none is set).
+            gone = isinstance(exc, httpx.TransportError)
+            raise EmbeddingsUnavailable(f"{type(exc).__name__}: {exc}", unreachable=gone) from exc
         if len(vectors) != len(texts) or any(not vector for vector in vectors):
             raise EmbeddingsUnavailable(f"asked for {len(texts)} vectors, got {len(vectors)}")
         return Embedded(model=model, vectors=vectors)
