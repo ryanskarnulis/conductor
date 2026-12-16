@@ -18,8 +18,11 @@ interface UseConversation {
    * user back into chess. */
   handoff: Handoff | null
   /** Resolves to the assistant's reply text on success (possibly ''), or
-   * null when the run failed — voice uses the text to speak the reply. */
-  send: (content: string, options?: SendOptions) => Promise<string | null>
+   * null when the run failed — voice uses the text to speak the reply.
+   * `onRefused` is called when the failure says the server did not take the
+   * words (a rate limit, a refusal, a server error): the page puts the draft
+   * back (#322). A send that is followed (#279, #321) never calls it. */
+  send: (content: string, options?: SendOptions, onRefused?: () => void) => Promise<string | null>
   /** This session's incognito turns (#82): message id → the words or reply
    * the person read live. The server never wrote them; a reload forgets them. */
   liveWords: ReadonlyMap<number, string | null>
@@ -136,7 +139,7 @@ export function useConversation(
   }, [conversationId])
 
   const send = useCallback(
-    async (content: string, options?: SendOptions): Promise<string | null> => {
+    async (content: string, options?: SendOptions, onRefused?: () => void): Promise<string | null> => {
       if (conversationId === null) return null
       setErrorState(null)
       setPending({ id: conversationId, value: content })
@@ -188,6 +191,7 @@ export function useConversation(
           }
         } else {
           setErrorState({ id: conversationId, value: sendErrorMessage(e) })
+          onRefused?.()
         }
       }
       // Success or not, the server is the source of truth for the thread
