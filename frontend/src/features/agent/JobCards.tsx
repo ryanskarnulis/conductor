@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import type { JobCardData } from './jobStream'
 import type { ShellTurn } from './turnView'
@@ -150,13 +150,30 @@ const LINKS: Components = {
 const markdown = (text: string) => <ReactMarkdown components={LINKS}>{text}</ReactMarkdown>
 const firstLine = (text: string) => text.split('\n')[0].replace(/[*_`#>[\]]/g, '')
 
+/** One note of a stack: a line that opens to its note. Search can ask for it
+ * (`reveal` is the turn key it is after) and it opens. */
+function StackedNote({ turn, reveal }: { turn: ShellTurn; reveal: string | null }) {
+  const ref = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (reveal === turn.key && ref.current) ref.current.open = true
+  }, [reveal, turn.key])
+  return (
+    <details ref={ref} id={`turn-${turn.key}`} className="cd-jobnote">
+      <summary>{firstLine(turn.reply ?? '')}</summary>
+      {markdown(turn.reply ?? '')}
+    </details>
+  )
+}
+
 /** Job notes that arrived together: one reads in full; several stack, each a
- * line that opens to its note, so ten jobs ending at once are one quiet block. */
-export function JobNotes({ turns }: { turns: ShellTurn[] }) {
+ * line that opens to its note, so ten jobs ending at once are one quiet block.
+ * Each note is an element search can scroll to (`turn-<key>`, as turns are);
+ * `reveal` names the one a picked hit is after, which opens if it is stacked. */
+export function JobNotes({ turns, reveal = null }: { turns: ShellTurn[]; reveal?: string | null }) {
   if (turns.length === 1) {
     const turn = turns[0]
     return (
-      <aside className="shell-jobnotes" aria-label="Job note">
+      <aside id={`turn-${turn.key}`} className="shell-jobnotes" aria-label="Job note">
         <Note turn={turn}>{markdown(turn.reply ?? '')}</Note>
       </aside>
     )
@@ -165,10 +182,7 @@ export function JobNotes({ turns }: { turns: ShellTurn[] }) {
     <aside className="shell-jobnotes" aria-label="Job notes">
       <b className="cd-jobs-head">{turns.length} jobs finished</b>
       {turns.map((turn) => (
-        <details key={turn.key} className="cd-jobnote">
-          <summary>{firstLine(turn.reply ?? '')}</summary>
-          {markdown(turn.reply ?? '')}
-        </details>
+        <StackedNote key={turn.key} turn={turn} reveal={reveal} />
       ))}
     </aside>
   )

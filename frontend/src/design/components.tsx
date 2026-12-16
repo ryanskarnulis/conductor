@@ -475,9 +475,9 @@ export function ThreadHead({
 }
 
 /** A side thread's result in the timeline (#139): what flowed back when it closed. */
-export function ThreadNote({ title, text, onOpen }: { title: string; text: string; onOpen?: () => void }) {
+export function ThreadNote({ title, text, onOpen, id }: { title: string; text: string; onOpen?: () => void; id?: string }) {
   return (
-    <div className="cd-flow" role="group" aria-label={`Side thread result: ${title}`}>
+    <div id={id} className="cd-flow" role="group" aria-label={`Side thread result: ${title}`}>
       <span className="cd-flow-tag">side thread</span>
       <span className="cd-flow-text">
         <b>{title}</b> · {text}
