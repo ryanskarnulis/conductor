@@ -562,21 +562,38 @@ export function AgentPage() {
     else convoEndRef.current?.scrollIntoView?.({ block: 'end' })
   }, [messages.length, pendingText, activity])
 
-  // A search hit brings its turn into view, when it's on the page.
-  const [openTo, setOpenTo] = useState<number | null>(null)
+  // A search hit brings its turn, note or job note into view, when it's on
+  // the page. Search covers the timeline, so a pick made inside a side thread
+  // goes back to it first and waits for its messages (#313): `hit` is the pick
+  // not yet unfolded to, `openTo` the one on the page (a new object per pick,
+  // so picking the same hit again scrolls again).
+  const [hit, setHit] = useState<number | null>(null)
+  const [openTo, setOpenTo] = useState<{ id: number } | null>(null)
   useEffect(() => {
     if (openTo === null || searchOpen) return
-    document.getElementById(`turn-m${openTo}`)?.scrollIntoView?.({ block: 'center' })
+    document.getElementById(`turn-m${openTo.id}`)?.scrollIntoView?.({ block: 'center' })
   }, [openTo, searchOpen])
-  const openHit = (messageId: number | null) => {
-    setSearchOpen(false)
-    // Unfold as far as the hit, and no further.
-    const key = `m${messageId}`
+  if (hit !== null && (thread !== null || error)) {
+    // The person went elsewhere (a tab, a failed read) before the timeline came: drop the pick.
+    setHit(null)
+  } else if (hit !== null && detail !== null) {
+    // The timeline's messages are here: unfold as far as the hit, and no further.
+    const key = `m${hit}`
     const at = items.findIndex(({ item }) => (item.kind === 'notes' ? item.turns.some((turn) => turn.key === key) : item.turn.key === key))
+    setHit(null)
     setRevealed((n) => revealedFor(at, foldAt, n))
     setReadingAt(turnMark)
-    setOpenTo(messageId)
+    setOpenTo({ id: hit })
   }
+  const openHit = (messageId: number | null) => {
+    setSearchOpen(false)
+    if (messageId === null) return
+    // The hit is on the timeline: a side thread shown gives way to it.
+    if (thread !== null) threads.select(null)
+    setHit(messageId)
+  }
+  // Job notes stacked in a group open for the hit that names one of them.
+  const revealKey = openTo !== null && !searchOpen ? `m${openTo.id}` : null
 
   const earlierButton = !thread && shownFrom > 0 && (
     <button type="button" className="cd-btn cd-btn--small tl-earlier" onClick={showEarlier}>
@@ -598,9 +615,10 @@ export function AgentPage() {
     <Fragment key={item.kind === 'notes' ? item.key : item.turn.key}>
       {(above.length === 0 || index !== above.length) && day(index)}
       {item.kind === 'notes' ? (
-        <JobNotes turns={item.turns} />
+        <JobNotes turns={item.turns} reveal={revealKey} />
       ) : item.turn.threadNote ? (
         <ThreadNote
+          id={`turn-${item.turn.key}`}
           title={item.turn.threadNote.title ?? 'Side thread'}
           text={item.turn.reply ?? ''}
           onOpen={item.turn.threadNote.id > 0 ? () => void threads.view(item.turn.threadNote?.id ?? 0) : undefined}
