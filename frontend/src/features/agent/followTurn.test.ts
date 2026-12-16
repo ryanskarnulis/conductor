@@ -24,12 +24,18 @@ describe('turnMayStillRun', () => {
     expect(turnMayStillRun(new ApiError(504, { detail: { not: 'a string' } }))).toBe(true)
   })
 
+  it('is true for a dropped connection: the browser rejects with a plain network error (#321)', () => {
+    expect(turnMayStillRun(new TypeError('Failed to fetch'))).toBe(true)
+    expect(turnMayStillRun(new TypeError('Load failed'))).toBe(true)
+    expect(turnMayStillRun(new TypeError('NetworkError when attempting to fetch resource.'))).toBe(true)
+  })
+
   it('is false for an error the backend itself gave, and for anything else', () => {
     expect(turnMayStillRun(new ApiError(502, { detail: 'The model provider is down.' }))).toBe(false)
     expect(turnMayStillRun(new ApiError(500, null))).toBe(false)
     expect(turnMayStillRun(new ApiError(429, { detail: 'slow down' }))).toBe(false)
     expect(turnMayStillRun(new ApiError(404, null))).toBe(false)
-    expect(turnMayStillRun(new TypeError('Failed to fetch'))).toBe(false)
+    expect(turnMayStillRun(new Error('something else'))).toBe(false)
   })
 })
 

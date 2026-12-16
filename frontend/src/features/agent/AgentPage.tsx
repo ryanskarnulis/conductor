@@ -240,7 +240,21 @@ export function AgentPage() {
   const sortTurnId = latestSortTurnId(messages)
   const [panelHiddenFor, setPanelHiddenFor] = useState<number | null>(null)
 
-  const [draft, setDraft] = useState('')
+  // One draft per conversation (#322), kept for this page session: a thread's
+  // words never carry into another thread.
+  const [drafts, setDrafts] = useState<ReadonlyMap<number, string>>(() => new Map())
+  const draft = activeId === null ? '' : (drafts.get(activeId) ?? '')
+  const setDraftFor = useCallback((id: number, text: string) => {
+    setDrafts((prev) => {
+      const next = new Map(prev)
+      if (text === '') next.delete(id)
+      else next.set(id, text)
+      return next
+    })
+  }, [])
+  const setDraft = (text: string) => {
+    if (activeId !== null) setDraftFor(activeId, text)
+  }
   const [searchOpen, setSearchOpen] = useState(false)
   const [memoryOpen, setMemoryOpen] = useState(false)
   const [sound, setSoundState] = useState(soundOn)
@@ -449,7 +463,7 @@ export function AgentPage() {
       ...(heard && !hidden ? { heard } : {}),
     }
   }
-  const say = (words: string, surface?: Surface, heard?: Heard) => send(words, sendOptions(surface, heard))
+  const say = (words: string, surface?: Surface, heard?: Heard, onRefused?: () => void) => send(words, sendOptions(surface, heard), onRefused)
 
   // Earcons: a finished turn plucks each app string that returned a receipt;
   // a confirmation sounds once. Off unless Sound is on.
@@ -635,10 +649,13 @@ export function AgentPage() {
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     const content = draft.trim()
-    if (content === '' || sending || activeId === null) return
-    setDraft('')
+    if (content === '' || sending || threads.closing || activeId === null) return
+    const from = activeId
+    setDraftFor(from, '')
     spokenRef.current = null
-    await say(content)
+    // A send the server refused gives the words back, unless more were typed
+    // there since (#322). One it took, or is still running, does not.
+    await say(content, undefined, undefined, () => setDrafts((prev) => (prev.has(from) ? prev : new Map(prev).set(from, content))))
   }
   // A card's tap is the only way anything is approved (#251). One that
   // picks a waiting plan up runs a turn with no words: it shows live.
@@ -933,7 +950,7 @@ export function AgentPage() {
                       <Square size={15} aria-hidden="true" />
                     </button>
                   ) : (
-                    <button type="submit" className="btn--primary agent-send" disabled={draft.trim() === ''} aria-label="Send message">
+                    <button type="submit" className="btn--primary agent-send" disabled={draft.trim() === '' || threads.closing} aria-label="Send message">
                       <SendHorizontal size={17} aria-hidden="true" />
                     </button>
                   )}
