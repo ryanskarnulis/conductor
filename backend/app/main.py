@@ -15,6 +15,7 @@ from app.api import (
     routes_agent,
     routes_fleet,
     routes_memory,
+    routes_page,
     routes_threads,
     routes_voice,
     turn_activity,
@@ -32,6 +33,7 @@ logger = structlog.get_logger(__name__)
 api_router = APIRouter()
 api_router.include_router(routes_agent.router)
 api_router.include_router(routes_threads.router)
+api_router.include_router(routes_page.router)
 api_router.include_router(routes_fleet.router)
 api_router.include_router(routes_memory.router)
 api_router.include_router(routes_voice.router)
