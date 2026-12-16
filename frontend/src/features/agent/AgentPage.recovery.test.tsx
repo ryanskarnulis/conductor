@@ -137,6 +137,8 @@ describe('a turn the browser stopped waiting for', () => {
     ['a client time-out', () => new ApiTimeoutError(360_000)],
     ['a gateway 504', () => new ApiError(504, null)],
     ['a gateway 502', () => new ApiError(502, null)],
+    ['a dropped connection (Failed to fetch)', () => new TypeError('Failed to fetch')],
+    ['a dropped connection (Load failed)', () => new TypeError('Load failed')],
   ])('follows it to its answer after %s, without an error or a second send', async (_name, failure) => {
     failsWith(failure())
     await type()
@@ -158,6 +160,8 @@ describe('a turn the browser stopped waiting for', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.getByLabelText('Message conductor')).toBeEnabled()
     expect(mockPost).toHaveBeenCalledTimes(1)
+    // The server took it: the words are not put back to be sent twice (#322).
+    expect(screen.getByLabelText('Message conductor')).toHaveValue('')
   })
 
   it('does not take an earlier identical message for its own turn', async () => {
@@ -218,12 +222,25 @@ describe('a turn the browser stopped waiting for', () => {
   })
 })
 
+describe('a dropped connection with nothing behind it', () => {
+  it('reports the failure when the turn never ran', async () => {
+    failsWith(new TypeError('Failed to fetch'))
+    mockActivity.mockResolvedValue(idle)
+    await type()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(FOLLOW_POLL_MS * 4)
+    })
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to fetch')
+    expect(mockPost).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('a real failure', () => {
   it.each([
     ['an error the backend gave', () => new ApiError(502, { detail: 'The model provider is down.' }), 'The model provider is down.'],
     ['a server error', () => new ApiError(500, { detail: 'conductor run failed' }), 'conductor run failed'],
     ['a rate limit', () => new ApiError(429, { detail: 'rate limit exceeded' }), /Rate limited/],
-    ['the network down at send time', () => new TypeError('Failed to fetch'), 'Failed to fetch'],
   ])('still shows as an error: %s', async (_name, failure, text) => {
     failsWith(failure())
     await type()

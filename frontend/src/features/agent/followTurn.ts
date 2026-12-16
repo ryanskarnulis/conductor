@@ -16,12 +16,15 @@ export const FOLLOW_MAX_MS = 30 * 60_000
 export const FOLLOW_IDLE_READS = 3
 
 /** True when a failed send says nothing about the run: the browser gave up
- * waiting, or the gateway in front of the backend did (nginx or Caddy answer
- * 502/504 with a page of their own; the backend's own errors carry a JSON
- * `detail`). The server may well still be running the turn. */
+ * waiting, the connection dropped (a phone locking or changing network: the
+ * browser rejects with a plain `TypeError`, "Failed to fetch" or "Load
+ * failed", #321), or the gateway in front of the backend gave up (nginx or
+ * Caddy answer 502/504 with a page of their own; the backend's own errors
+ * carry a JSON `detail`). The server may well still be running the turn. */
 export function turnMayStillRun(e: unknown): boolean {
   if (e instanceof ApiTimeoutError) return true
-  if (!(e instanceof ApiError) || (e.status !== 502 && e.status !== 504)) return false
+  if (!(e instanceof ApiError)) return e instanceof TypeError
+  if (e.status !== 502 && e.status !== 504) return false
   return typeof (e.body as { detail?: unknown } | null)?.detail !== 'string'
 }
 
