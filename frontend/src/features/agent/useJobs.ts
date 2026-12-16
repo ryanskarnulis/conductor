@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { cancelJob, turnEventsUrl } from '../../api/agent'
-import { applyJobEvent, EMPTY_JOBS, following, JOB_EVENTS, jobKey, type JobsState } from './jobStream'
+import { applyJobEvent, EMPTY_JOBS, JOB_EVENTS, jobKey, type JobsState } from './jobStream'
 import { sendErrorMessage } from './useConversation'
 
 // Errors in a row after which a stream that keeps failing is given up.
@@ -13,20 +13,24 @@ interface Tagged<T> {
   value: T
 }
 
-/** What the page knows about the jobs this conversation started (#90).
+/** What the page knows about the jobs this conversation started (#90), and
+ * whether a turn it didn't send is running (#323).
  *
  * While no send is in flight, the page follows the live channel
  * (`GET …/events`): its first snapshot lists the jobs still running (from the
- * ledger, so a reload mid-job finds them), then each `job` event moves a card.
- * The stream is closed as soon as nothing is left to follow, and opened again
- * when a turn ends (a new job may have started). A job that ends has its note
- * on the server already, so `refresh` brings it into the thread; so does a
- * snapshot that no longer lists a job the page thought was running.
+ * ledger, so a reload mid-job finds them) and says whether a turn is in
+ * flight, then each `job` event moves a card and `turn_started`/`turn_ended`
+ * say when a turn from elsewhere (another device, or before a reload) runs.
+ * The stream stays open while nothing runs: the server ends an idle stream
+ * and the browser opens it again, so a turn started elsewhere still shows.
+ * A job that ends has its note on the server already, so `refresh` brings it
+ * into the thread; so does a snapshot that no longer lists a job the page
+ * thought was running, and so does the end of a turn from elsewhere.
  *
  * `cancel` is a card's Cancel: the direct route, no model; the tap shows as
  * `sending` until the app answers, then `asked`. A failure is the card's
  * `errors` entry, never a stopped job. */
-export function useJobs(conversationId: number | null, follow: boolean, refresh: () => void) {
+export function useJobs(conversationId: number | null, follow: boolean, refresh: (after: 'job' | 'turn') => void) {
   const [tagged, setTagged] = useState<Tagged<JobsState> | null>(null)
   const [asked, setAsked] = useState<Tagged<Record<string, 'sending' | 'asked'>> | null>(null)
   const [failed, setFailed] = useState<Tagged<Record<string, string>> | null>(null)
@@ -53,17 +57,20 @@ export function useJobs(conversationId: number | null, follow: boolean, refresh:
       } catch {
         return
       }
+      const before = state
       state = applyJobEvent(state, name, data, Number(event.lastEventId) || state.lastId + 1)
       latest.current = { id: conversationId, value: state }
       setTagged(latest.current)
       const ended = name === 'job' && (data as { ended?: boolean }).ended === true
-      if (ended || state.dropped.length > 0) refreshRef.current()
-      if (!following(state)) es.close()
+      if (ended || state.dropped.length > 0) refreshRef.current('job')
+      else if (before.active && !state.active) refreshRef.current('turn')
     }
     for (const name of JOB_EVENTS) es.addEventListener(name, onEvent(name) as EventListener)
     es.onerror = () => {
       errors += 1
-      if (!following(state) || es.readyState === EventSource.CLOSED || errors >= JOB_STREAM_RETRIES) es.close()
+      // The server ending an idle stream is one error, and the browser opens
+      // it again; a stream that keeps failing is given up.
+      if (es.readyState === EventSource.CLOSED || errors >= JOB_STREAM_RETRIES) es.close()
     }
     return () => {
       closed = true
@@ -94,7 +101,7 @@ export function useJobs(conversationId: number | null, follow: boolean, refresh:
       try {
         await cancelJob(conversationId, app, ref)
         put('asked')
-        refreshRef.current()
+        refreshRef.current('job')
       } catch (e: unknown) {
         put(null)
         note(sendErrorMessage(e))

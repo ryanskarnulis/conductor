@@ -81,10 +81,29 @@ describe('useJobs', () => {
     expect(latest().readyState).toBe(FakeEventSource.OPEN)
   })
 
-  it('closes the stream at once when there is nothing to follow', () => {
-    renderHook(() => useJobs(1, true, vi.fn()))
+  it('keeps watching while nothing runs, so a turn started elsewhere shows (#323)', () => {
+    const refresh = vi.fn()
+    const { result } = renderHook(() => useJobs(1, true, refresh))
     act(() => latest().emit('snapshot', { active: false }, 5))
-    expect(latest().readyState).toBe(FakeEventSource.CLOSED)
+    expect(latest().readyState).toBe(FakeEventSource.OPEN)
+    expect(result.current.state.active).toBe(false)
+    // The server ends an idle stream; the browser opens it again.
+    act(() => latest().fail())
+    expect(latest().readyState).toBe(FakeEventSource.CONNECTING)
+    act(() => latest().emit('snapshot', { active: false }, 6))
+    act(() => latest().emit('turn_started', { kind: 'model' }, 7))
+    expect(result.current.state.active).toBe(true)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+
+  it('reads the thread again when a turn from elsewhere ends', () => {
+    const refresh = vi.fn()
+    const { result } = renderHook(() => useJobs(1, true, refresh))
+    act(() => latest().emit('snapshot', { active: true }, 5))
+    expect(result.current.state.active).toBe(true)
+    act(() => latest().emit('turn_ended', {}, 6))
+    expect(result.current.state.active).toBe(false)
+    expect(refresh).toHaveBeenCalledExactlyOnceWith('turn')
   })
 
   it('moves a card on each progress event, and reads the thread again when the job ends', () => {
@@ -95,9 +114,8 @@ describe('useJobs', () => {
     expect(result.current.state.jobs[0].done).toBe(30)
     expect(refresh).not.toHaveBeenCalled()
     act(() => latest().emit('job', job({ done: 38, status: 'completed', ended: true, how: 'ended', note_message_id: 9 }), 7))
-    expect(refresh).toHaveBeenCalledOnce()
+    expect(refresh).toHaveBeenCalledExactlyOnceWith('job')
     expect(result.current.state.jobs[0]).toMatchObject({ ended: true, note_message_id: 9 })
-    expect(latest().readyState).toBe(FakeEventSource.CLOSED)
   })
 
   it('notices a job that ended while no stream was open', () => {

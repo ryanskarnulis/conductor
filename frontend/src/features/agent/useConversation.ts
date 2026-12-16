@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { answerCards, getConversation, postMessage, postNote, type SendOptions } from '../../api/agent'
 import { ApiError } from '../../api/client'
+import type { RefreshAfter } from '../../api/pageLine'
 import type { CardsAnswer, ConversationDetail, Surface } from '../../types/agent'
 import { followTurn, turnMayStillRun } from './followTurn'
 import { handoffFrom, type Handoff } from './handoff'
@@ -33,8 +34,16 @@ interface UseConversation {
    * the sort panel files through the app directly, and the thread still has to
    * show that the question was answered. */
   note: (content: string) => Promise<void>
-  /** Read the thread again: a job's note (#90) was posted without a send. */
-  refresh: () => Promise<void>
+  /** Read the thread again: a job's note (#90) was posted without a send,
+   * a turn this page didn't send ended, or the memory list changed. */
+  refresh: (after: Exclude<RefreshAfter, 'send' | 'tap' | 'retry'>) => Promise<void>
+  /** Set when the last re-read of the thread failed (#314): what the page
+   * had just done. The thread on screen is the one read before. */
+  staleAfter: RefreshAfter | null
+  /** The person's retry of a failed re-read is in flight. */
+  rereading: boolean
+  /** Read the thread again after a failed re-read, repeating nothing. */
+  retryRead: () => Promise<void>
   /** Tap cards (#251): one, or a group's "Approve all". The only way
    * anything is approved. `resumes` is the tap as the thread will record it,
    * when it picks a waiting plan up: the turn then shows live, like a send.
@@ -92,6 +101,9 @@ export function useConversation(
   const [errorState, setErrorState] = useState<Tagged<string> | null>(null)
   const [pending, setPending] = useState<Tagged<string> | null>(null)
   const [handoffState, setHandoffState] = useState<Tagged<Handoff> | null>(null)
+  // A re-read that failed (#314), and a retry of one in flight.
+  const [staleState, setStale] = useState<Tagged<RefreshAfter> | null>(null)
+  const [rereadingState, setRereading] = useState<Tagged<true> | null>(null)
   // What a send that lost its connection follows a turn with (#279).
   const wake = useRef<(() => void) | null>(null)
   const mounted = useRef(true)
@@ -116,6 +128,8 @@ export function useConversation(
   const error = forId(errorState, conversationId)
   const pendingText = forId(pending, conversationId)
   const handoff = forId(handoffState, conversationId)
+  const staleAfter = forId(staleState, conversationId)
+  const rereading = forId(rereadingState, conversationId) ?? false
   const loading = conversationId !== null && detail === null && error === null
 
   useEffect(() => {
@@ -137,6 +151,25 @@ export function useConversation(
       active = false
     }
   }, [conversationId])
+
+  /** Read the thread again after `after`. On failure the thread on screen
+   * stays and `staleAfter` says what the page had just done (#314); the next
+   * read that comes back clears it. True when it came back. */
+  const reread = useCallback(
+    async (after: RefreshAfter): Promise<boolean> => {
+      if (conversationId === null) return false
+      try {
+        const fresh = await getConversation(conversationId)
+        setLoaded({ id: conversationId, value: fresh })
+        setStale((prev) => (prev !== null && prev.id === conversationId ? null : prev))
+        return true
+      } catch {
+        setStale({ id: conversationId, value: after })
+        return false
+      }
+    },
+    [conversationId],
+  )
 
   const send = useCallback(
     async (content: string, options?: SendOptions, onRefused?: () => void): Promise<string | null> => {
@@ -195,18 +228,14 @@ export function useConversation(
         }
       }
       // Success or not, the server is the source of truth for the thread
-      // (on failure the user turn may or may not have been persisted).
-      try {
-        const fresh = await getConversation(conversationId)
-        setLoaded({ id: conversationId, value: fresh })
-      } catch {
-        // The send error (if any) is already surfaced; keep it.
-      }
+      // (on failure the user turn may or may not have been persisted). A read
+      // that fails keeps the thread on screen and says so (#314).
+      await reread('send')
       setPending((prev) => (prev !== null && prev.id === conversationId ? null : prev))
       onExchange?.()
       return reply
     },
-    [conversationId, onExchange],
+    [conversationId, onExchange, reread],
   )
 
   const turnEnded = useCallback(() => wake.current?.(), [])
@@ -231,16 +260,19 @@ export function useConversation(
     [conversationId, onExchange],
   )
 
-  const refresh = useCallback(async (): Promise<void> => {
+  const refresh = useCallback(
+    async (after: Exclude<RefreshAfter, 'send' | 'tap' | 'retry'>): Promise<void> => {
+      if (await reread(after)) onExchange?.()
+    },
+    [reread, onExchange],
+  )
+
+  const retryRead = useCallback(async (): Promise<void> => {
     if (conversationId === null) return
-    try {
-      const fresh = await getConversation(conversationId)
-      setLoaded({ id: conversationId, value: fresh })
-      onExchange?.()
-    } catch {
-      // The thread stays as it was; the next event reads it again.
-    }
-  }, [conversationId, onExchange])
+    setRereading({ id: conversationId, value: true })
+    if (await reread('retry')) onExchange?.()
+    setRereading((prev) => (prev !== null && prev.id === conversationId ? null : prev))
+  }, [conversationId, reread, onExchange])
 
   const tap = useCallback(
     async (cards: string[], answer: 'yes' | 'no', how: { option?: number; surface?: Surface; resumes?: string } = {}): Promise<CardsAnswer | null> => {
@@ -257,12 +289,12 @@ export function useConversation(
         // Nothing is claimed: the card stays as the server has it.
         setErrorState({ id: conversationId, value: sendErrorMessage(e) })
       }
-      await refresh()
+      if (await reread('tap')) onExchange?.()
       setPending((prev) => (prev !== null && prev.id === conversationId ? null : prev))
       return done
     },
-    [conversationId, refresh],
+    [conversationId, reread, onExchange],
   )
 
-  return { detail, loading, error, pendingText, handoff, send, liveWords, turnEnded, note, refresh, tap }
+  return { detail, loading, error, pendingText, handoff, send, liveWords, turnEnded, note, refresh, staleAfter, rereading, retryRead, tap }
 }

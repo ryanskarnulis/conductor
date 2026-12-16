@@ -1,7 +1,8 @@
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
-import { Ear, EarOff, EyeOff, ListMusic, SendHorizontal, Square, Volume2, VolumeX } from 'lucide-react'
-import { cancelTurn, getTimeline, type SendOptions } from '../../api/agent'
+import { CloudOff, Ear, EarOff, EyeOff, ListMusic, RotateCw, SendHorizontal, Square, Volume2, VolumeX } from 'lucide-react'
+import { cancelTurn, type SendOptions } from '../../api/agent'
+import type { StopOutcome } from '../../api/pageLine'
 import {
   Ack,
   AnsweredCard,
@@ -25,10 +26,11 @@ import { prefersReducedMotion } from '../../design/motion'
 import { MicButton } from '../../voice/MicButton'
 import { MicHold } from '../../voice/MicHold'
 import { playText, stopPlayback, type Heard } from '../../voice/tts'
-import type { AgentStopReason, CardOutcome, Surface, Timeline, WaitingCard } from '../../types/agent'
+import type { AgentStopReason, CardOutcome, Surface, WaitingCard } from '../../types/agent'
 import { ConductorMark } from './ConductorMark'
 import { activityLabel, elapsedSuffix } from './delegateCalls'
 import { JobCards, JobNotes } from './JobCards'
+import { PageLine, Spinner } from './PageLine'
 import { groupJobNotes, jobCards, type TurnItem } from './jobStream'
 import { useJobs } from './useJobs'
 import { useSceneState } from './useSceneState'
@@ -55,6 +57,7 @@ import { WaitingOnYou } from './WaitingOnYou'
 import { resumesPlan, tapNote } from './waitingCards'
 import { useConversation } from './useConversation'
 import { carryChips, useThreads } from './useThreads'
+import { useTimeline } from './useTimeline'
 import { useTurnActivity } from './useTurnActivity'
 import { delegateAckText } from './voiceAck'
 
@@ -194,29 +197,8 @@ function withEnds(items: TurnItem[]): { item: TurnItem; end: number }[] {
   })
 }
 
-/** The one timeline (#82), created on first use; a failed read says so. */
-function useTimeline(): { timeline: Timeline | null; error: string | null } {
-  const [timeline, setTimeline] = useState<Timeline | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let active = true
-    getTimeline().then(
-      (found) => {
-        if (active) setTimeline(found)
-      },
-      (e: unknown) => {
-        if (active) setError(e instanceof Error ? e.message : 'Failed to load the timeline')
-      },
-    )
-    return () => {
-      active = false
-    }
-  }, [])
-  return { timeline, error }
-}
-
 export function AgentPage() {
-  const { timeline, error: timelineError } = useTimeline()
+  const { timeline, offline, retry: retryTimeline } = useTimeline()
   // Side threads (#139): the page shows one conversation at a time, the
   // timeline or a thread; each keeps its own turns, stream and jobs.
   const threads = useThreads(timeline !== null)
@@ -226,7 +208,8 @@ export function AgentPage() {
   const [startOpen, setStartOpen] = useState(false)
   const [threadName, setThreadName] = useState('')
 
-  const { detail, loading, error, pendingText, handoff, send, liveWords, turnEnded, note, refresh: refreshThread, tap } = useConversation(activeId)
+  const { detail, loading, error, pendingText, handoff, send, liveWords, turnEnded, note, refresh: refreshThread, staleAfter, rereading, retryRead, tap } =
+    useConversation(activeId)
   // A tap in flight: the cards wait for it.
   const [answering, setAnswering] = useState(false)
   // What the last tap came to: a card that didn't go through says why.
@@ -280,6 +263,16 @@ export function AgentPage() {
   // Jobs the timeline started (#90): followed while no send is in flight,
   // each a card until its note lands in the thread.
   const jobs = useJobs(activeId, !sending, refreshThread)
+  // A turn is running in the shown conversation (#323): this page's send, or
+  // one the live channel reports (another device's, or from before a reload).
+  const running = sending || jobs.state.active
+  // What the last Stop came to, for the model's line (#323): null while the
+  // cancel is answered. A stop that is stopping lasts while the turn runs;
+  // the others until the next send or tap.
+  const [stopped, setStopped] = useState<{ id: number; seq: number; outcome: StopOutcome | null } | null>(null)
+  const stopSeq = useRef(0)
+  const stopShown = stopped !== null && stopped.id === activeId ? stopped : null
+  if (stopShown !== null && stopShown.outcome === 'stopping' && !running) setStopped(null)
   const cards = useMemo(() => jobCards(jobs.state, jobs.asks, new Set(messages.map((m) => m.id))), [jobs.state, jobs.asks, messages])
   // Waiting on you (#251): every open question, read from the server each
   // time the thread changes (a turn, a tap, a job's note).
@@ -652,6 +645,7 @@ export function AgentPage() {
     if (content === '' || sending || threads.closing || activeId === null) return
     const from = activeId
     setDraftFor(from, '')
+    setStopped(null)
     spokenRef.current = null
     // A send the server refused gives the words back, unless more were typed
     // there since (#322). One it took, or is still running, does not.
@@ -663,6 +657,7 @@ export function AgentPage() {
     if (sending || answering || activeId === null || tapped.length === 0) return
     setAnswering(true)
     setTapResults([])
+    setStopped(null)
     spokenRef.current = null
     const resumes = said === 'yes' && resumesPlan(tapped) ? tapNote(tapped, option === undefined ? undefined : tapped[0].options[option]) : undefined
     void tap(
@@ -678,7 +673,15 @@ export function AgentPage() {
       .finally(() => setAnswering(false))
   }
   const stopTurn = () => {
-    if (activeId !== null) void cancelTurn(activeId)
+    if (activeId === null) return
+    const id = activeId
+    const seq = ++stopSeq.current
+    setStopped({ id, seq, outcome: null })
+    const settle = (outcome: StopOutcome) => setStopped((prev) => (prev !== null && prev.seq === seq ? { id, seq, outcome } : prev))
+    cancelTurn(id).then(
+      (answer) => settle(answer.cancel_requested ? 'stopping' : 'nothing_running'),
+      () => settle('failed'),
+    )
   }
   const beginThread = async () => {
     if (await threads.start(incognito ? null : threadName.trim() || null, incognito)) {
@@ -753,7 +756,7 @@ export function AgentPage() {
         <section className="shell-panel" ref={panelRef} aria-label="Conductor chat">
           {memoryOpen ? (
             <Suspense fallback={null}>
-              <MemoryPanel conversationId={activeId} onClose={() => setMemoryOpen(false)} onChanged={refreshThread} />
+              <MemoryPanel conversationId={activeId} onClose={() => setMemoryOpen(false)} onChanged={() => void refreshThread('memory')} />
             </Suspense>
           ) : searchOpen ? (
             <Suspense fallback={null}>
@@ -762,10 +765,18 @@ export function AgentPage() {
           ) : activeId === null ? (
             <div className="shell-welcome">
               <h1>Conductor</h1>
-              {timelineError ? (
-                <p role="alert" className="error">
-                  {timelineError}
-                </p>
+              {offline ? (
+                // The backend is down, so no model can word it (#316): no
+                // text, and the read is tried again on its own.
+                <div className="page-offline">
+                  <span className="page-offline-mark" role="status" aria-label="Offline">
+                    <CloudOff size={18} aria-hidden="true" />
+                    <Spinner />
+                  </span>
+                  <button type="button" className="shell-iconbtn page-retry" aria-label="Try again" onClick={retryTimeline}>
+                    <RotateCw size={15} aria-hidden="true" />
+                  </button>
+                </div>
               ) : (
                 <div className="page-loading">Loading the timeline…</div>
               )}
@@ -849,6 +860,16 @@ export function AgentPage() {
                   errors={jobs.errors}
                   onCancel={(card) => void jobs.cancel(card.app, card.ref)}
                 />
+                {(staleAfter !== null || rereading) && (
+                  // A re-read that failed (#314): the thread above is the one
+                  // read before; the retry reads again and repeats nothing.
+                  <div className="page-notice">
+                    <PageLine situation={rereading || staleAfter === null ? null : { situation: 'refresh_failed', details: { after: staleAfter } }} />
+                    <button type="button" className="shell-iconbtn page-retry" aria-label="Read again" disabled={rereading} onClick={() => void retryRead()}>
+                      <RotateCw size={15} aria-hidden="true" />
+                    </button>
+                  </div>
+                )}
 
                 {sending && (
                   <p className="shell-working" role="status">
@@ -889,6 +910,12 @@ export function AgentPage() {
                 <p className="tl-incognito-note" role="status">
                   {timeline?.incognito_notice}
                 </p>
+              )}
+              {stopShown !== null && !threadClosed && (
+                <PageLine
+                  className="agent-stop-line"
+                  situation={stopShown.outcome === null ? null : { situation: 'stop_outcome', details: { outcome: stopShown.outcome } }}
+                />
               )}
               {!threadClosed && (
                 <form className="agent-composer" onSubmit={(e) => void submit(e)}>
@@ -945,11 +972,13 @@ export function AgentPage() {
                       },
                     ]}
                   />
-                  {sending ? (
+                  {running && (
                     <button type="button" className="agent-stop" onClick={stopTurn} aria-label="Stop">
                       <Square size={15} aria-hidden="true" />
                     </button>
-                  ) : (
+                  )}
+                  {/* A turn from elsewhere doesn't stop the person typing. */}
+                  {!sending && (
                     <button type="submit" className="btn--primary agent-send" disabled={draft.trim() === '' || threads.closing} aria-label="Send message">
                       <SendHorizontal size={17} aria-hidden="true" />
                     </button>

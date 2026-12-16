@@ -393,3 +393,53 @@
   color: var(--violet);
   background: var(--frost-soft);
 }
+
+/* The page's own lines (#314, #317, #323): the model's words, or a wordless
+   spinner while they are written. */
+.page-line {
+  margin: 0;
+  min-height: 1.4em;
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  color: var(--silk);
+}
+
+.page-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-chat);
+  border: 1px solid var(--silk-border);
+  background: var(--surface-soft);
+}
+
+.page-notice .page-line {
+  flex: 1;
+}
+
+.page-retry {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0 var(--space-3);
+}
+
+.agent-stop-line {
+  padding: var(--space-3) var(--space-6);
+  border-top: 1px solid var(--silk-border);
+}
+
+/* The backend is down (#316): an icon and a spinner, no words. */
+.page-offline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.page-offline-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--text-muted);
+}
