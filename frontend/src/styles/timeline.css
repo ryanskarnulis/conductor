@@ -133,3 +133,10 @@
 .shell[data-view='phone'] .tl-search-body {
   padding: var(--space-4) var(--space-6) var(--space-6);
 }
+
+/* A search running (#317): wordless. */
+.tl-searching {
+  display: flex;
+  min-height: 1.4em;
+  align-items: center;
+}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { Search, X } from 'lucide-react'
+import { RotateCw, Search, X } from 'lucide-react'
 import type { TimelineHit } from '../../types/agent'
+import { PageLine, Spinner } from '../agent/PageLine'
 import { dayLabel, surfaceLabel } from '../agent/timeline'
 import { searchTimeline } from './timelineApi'
 import '../../styles/timeline.css'
@@ -21,11 +22,18 @@ const MATCHED: Record<TimelineHit['matched'][number], string> = {
  * Incognito and forgotten turns are never hits (the server leaves them out).
  * Picking a hit closes the panel and brings that turn into view when it is on
  * the page.
+ *
+ * What a search came to is kept with the words (and the try) that asked
+ * (#317): hits or a failure show only for the words typed now, a wordless
+ * searching state shows until they come, and a failure clears the hits and
+ * shows the model's line with a retry. Editing or closing cancels the search
+ * in flight; it is given no deadline of its own.
  */
 export default function TimelineSearch({ onClose, onOpen }: { onClose: () => void; onOpen: (messageId: number | null) => void }) {
   const [query, setQuery] = useState('')
-  const [hits, setHits] = useState<TimelineHit[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // The person's retries: each asks the same words again.
+  const [attempt, setAttempt] = useState(0)
+  const [result, setResult] = useState<{ words: string; attempt: number; hits: TimelineHit[] | null } | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const words = query.trim()
   const searching = words.length >= MIN_CHARS
@@ -40,11 +48,11 @@ export default function TimelineSearch({ onClose, onOpen }: { onClose: () => voi
     const timer = setTimeout(() => {
       searchTimeline(words, abort.signal).then(
         (found) => {
-          setHits(found)
-          setError(null)
+          if (!abort.signal.aborted) setResult({ words, attempt, hits: found })
         },
-        (e: unknown) => {
-          if (!abort.signal.aborted) setError(e instanceof Error && e.name === 'AbortError' ? null : 'Couldn’t search the timeline.')
+        () => {
+          // A failure clears the hits: null is "didn't come back".
+          if (!abort.signal.aborted) setResult({ words, attempt, hits: null })
         },
       )
     }, DEBOUNCE_MS)
@@ -52,9 +60,12 @@ export default function TimelineSearch({ onClose, onOpen }: { onClose: () => voi
       clearTimeout(timer)
       abort.abort()
     }
-  }, [words, searching])
+  }, [words, searching, attempt])
 
-  const shown = searching ? hits : null
+  // Only what these words (and this try) found.
+  const settled = searching && result !== null && result.words === words && result.attempt === attempt ? result : null
+  const shown = settled?.hits ?? null
+  const failed = settled !== null && settled.hits === null
 
   return (
     <section id="shell-search" className="tl-search" aria-labelledby="tl-search-title">
@@ -80,10 +91,18 @@ export default function TimelineSearch({ onClose, onOpen }: { onClose: () => voi
           />
         </label>
         <p className="tl-search-note">Incognito turns aren’t searched: their words were never kept.</p>
-        {error && (
-          <p role="alert" className="error">
-            {error}
-          </p>
+        {searching && settled === null && (
+          <span className="tl-searching" role="status" aria-label="Searching">
+            <Spinner />
+          </span>
+        )}
+        {failed && (
+          <div className="page-notice">
+            <PageLine situation={{ situation: 'search_failed', details: {} }} />
+            <button type="button" className="shell-iconbtn page-retry" aria-label="Search again" onClick={() => setAttempt((n) => n + 1)}>
+              <RotateCw size={15} aria-hidden="true" />
+            </button>
+          </div>
         )}
         {shown !== null && shown.length === 0 && <p className="tl-search-empty">Nothing on the timeline matches “{words}”.</p>}
         {shown !== null && shown.length > 0 && (
