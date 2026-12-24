@@ -11,12 +11,14 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from pathlib import Path
 
 import pytest
 
+from app.fleet.manifests import wait_for_copies
 from scripts.gather_manifests import gather
 
 REPO = Path(__file__).resolve().parents[2]
@@ -104,6 +106,38 @@ def test_a_linked_manifest_is_refused_and_its_old_copy_dropped(
     assert _files(copies) == ["chess/app.yaml"]
 
 
+def test_another_name_for_a_private_file_is_refused(deploy: Path, copies: Path) -> None:
+    (deploy / "sneaky").mkdir()
+    os.link(deploy / "chess" / ".env", deploy / "sneaky" / "app.yaml")
+    assert list(gather(deploy, copies)) == ["sneaky"]
+    assert _files(copies) == ["chess/app.yaml"]
+
+
+def test_one_that_cannot_be_read_just_now_keeps_its_copy(deploy: Path, copies: Path) -> None:
+    gather(deploy, copies)
+    _add_app(deploy, "music")
+    (deploy / "chess" / "app.yaml").chmod(0)
+    with pytest.raises(OSError, match="chess"):
+        gather(deploy, copies)
+    assert _files(copies) == ["chess/app.yaml", "music/app.yaml"]
+
+
+def test_startup_waits_for_a_new_copy(tmp_path: Path) -> None:
+    began = time.monotonic()
+    wait_for_copies(tmp_path)  # not copies at all
+    assert time.monotonic() - began < 0.1
+
+    marker = tmp_path / ".gathered"
+    marker.touch()
+    os.utime(marker, (1, 1))
+    threading.Timer(0.5, marker.touch).start()
+    wait_for_copies(tmp_path)
+    assert 0.4 < time.monotonic() - began < 5
+
+    os.utime(marker, (1, 1))
+    wait_for_copies(tmp_path, seconds=0.3)  # the helper is down: go on with what's there
+
+
 def test_a_linked_app_folder_is_refused(deploy: Path, copies: Path) -> None:
     (deploy / "sneaky").symlink_to("chess/data")
     assert list(gather(deploy, copies)) == ["sneaky"]
@@ -154,7 +188,7 @@ def test_the_backend_container_cannot_read_a_private_file(deploy: Path) -> None:
         return docker(*compose, "exec", "-T", service, *command, ok=ok)
 
     def fleet_files() -> list[str]:
-        return sorted(inside("backend", "find", "/fleet", "-type", "f").stdout.split())
+        return sorted(inside("backend", "find", "/fleet", "-name", "app.yaml").stdout.split())
 
     def agents_at_startup() -> list[str]:
         lines = docker(*compose, "logs", "--no-log-prefix", "backend").stdout.splitlines()
@@ -180,14 +214,19 @@ def test_the_backend_container_cannot_read_a_private_file(deploy: Path) -> None:
         # A brand new app needs only the restart it always needed.
         _add_app(deploy, "garden")
         (deploy / "music" / "app.yaml").unlink()
-        want = ["/fleet/chess/app.yaml", "/fleet/garden/app.yaml"]
-        deadline = time.monotonic() + 30
-        while fleet_files() != want and time.monotonic() < deadline:
-            time.sleep(1)
-        assert fleet_files() == want
         docker(*compose, "restart", "backend")
         docker(*compose, "up", "-d", "--wait", "backend")
         assert agents_at_startup() == ["chess", "garden"]
+
+        # As after a reboot: the backend is up before the helper.
+        docker(*compose, "stop")
+        _add_app(deploy, "music2")
+        ids = [docker(*compose, "ps", "-aq", s).stdout.strip() for s in ("backend", "manifests")]
+        docker("start", ids[0])
+        time.sleep(2)
+        docker("start", ids[1])
+        docker(*compose, "up", "-d", "--wait", "backend")
+        assert agents_at_startup() == ["chess", "garden", "music2"]
     finally:
         docker(*compose, "down", "-v", ok=False)
         docker("image", "rm", *images, ok=False)

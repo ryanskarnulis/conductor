@@ -2,8 +2,8 @@
 
 Runs in its own container (``manifests`` in docker-compose.yml), the only one
 that sees the whole deploy folder. The backend sees only the copies, so the
-private files beside a manifest are out of its reach. Repeats every few
-seconds: a new, changed or removed app is picked up without a deploy.
+private files beside a manifest are out of its reach. Repeats every second: a
+new, changed or removed app is picked up without a deploy.
 
 Links are never followed: an ``app.yaml`` (or app folder) that is a link could
 point at a private file. Standard library only.
@@ -11,6 +11,7 @@ point at a private file. Standard library only.
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import stat
@@ -19,30 +20,42 @@ import time
 from pathlib import Path
 
 MANIFEST = "app.yaml"
+DONE = ".gathered"  # touched after each pass; the backend waits for a new one
 _NO_LINKS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+class Refused(Exception):
+    """It could be, or lead to, something other than the app's own manifest."""
 
 
 def read_manifest(source: Path, app: str) -> bytes | None:
     """``source/app/app.yaml``, or ``None`` when there isn't one.
 
-    Raises ``OSError`` when there is one that must not or cannot be read."""
+    Raises ``Refused``, or ``OSError`` when it can't be read just now."""
     try:
         folder = os.open(source / app, _NO_LINKS | os.O_DIRECTORY)
     except FileNotFoundError:
         return None
     except NotADirectoryError:
         if (source / app).is_symlink():
-            raise
+            raise Refused("the folder is a link") from None
         return None  # a plain file
     try:
         file = os.open(MANIFEST, _NO_LINKS, dir_fd=folder)
     except FileNotFoundError:
         return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENXIO):
+            raise Refused("a link or a socket") from None
+        raise
     finally:
         os.close(folder)
     try:
-        if not stat.S_ISREG(os.fstat(file).st_mode):
-            raise OSError("not a regular file")
+        about = os.fstat(file)
+        if not stat.S_ISREG(about.st_mode):
+            raise Refused("not a regular file")
+        if about.st_nlink != 1:
+            raise Refused("the same file has another name too")
         with os.fdopen(file, "rb", closefd=False) as handle:
             return handle.read()
     finally:
@@ -52,14 +65,21 @@ def read_manifest(source: Path, app: str) -> bytes | None:
 def gather(source: Path, target: Path) -> dict[str, str]:
     """Make ``target`` hold exactly the manifests in ``source``.
 
-    Returns the apps whose manifest was refused or unreadable, with why."""
+    Returns the apps whose manifest was refused, with why. One that can't be
+    read just now keeps its last copy, and raises ``OSError`` once the others
+    are done."""
     skipped: dict[str, str] = {}
-    found: set[str] = set()
+    unread: dict[str, str] = {}
+    found = {DONE}
     for app in sorted(os.listdir(source)):
         try:
             content = read_manifest(source, app)
-        except OSError as exc:
+        except Refused as exc:
             skipped[app] = str(exc)
+            continue
+        except OSError as exc:
+            unread[app] = str(exc)
+            found.add(app)
             continue
         if content is None:
             continue
@@ -76,26 +96,31 @@ def gather(source: Path, target: Path) -> dict[str, str]:
     for old in set(os.listdir(target)) - found:
         shutil.rmtree(target / old)
         print(f"removed {old}", flush=True)
+    if unread:
+        raise OSError(f"kept the last copies of {unread}")
     return skipped
 
 
-def main(source: Path, target: Path, done: Path, every: float) -> None:
-    """Gather forever; ``done`` is touched after each pass, for the healthcheck."""
+def main(source: Path, target: Path, every: float) -> None:
+    """Gather forever. ``DONE`` stays old while something can't be read."""
     before: dict[str, str] = {}
+    failed = ""
     while True:
         try:
             skipped = gather(source, target)
         except OSError as exc:
             # Keep the last good copies, go unhealthy, and try again.
-            print(f"could not gather: {exc}", flush=True)
+            if str(exc) != failed:
+                print(f"could not gather: {exc}", flush=True)
+            failed = str(exc)
         else:
             for app in skipped:
                 if skipped[app] != before.get(app):
                     print(f"skipped {app}/{MANIFEST}: {skipped[app]}", flush=True)
-            before = skipped
-            done.touch()
+            before, failed = skipped, ""
+            (target / DONE).touch()
         time.sleep(every)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]), Path("/tmp/done"), every=1)
+    main(Path(sys.argv[1]), Path(sys.argv[2]), every=1)
