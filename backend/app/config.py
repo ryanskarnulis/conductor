@@ -10,7 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # out. config.py lives at <repo>/backend/app/config.py, so parents[3] is the
 # directory that contains the conductor repo and its sibling app clones (each
 # with an app.yaml conductor discovers). Docker overrides this via
-# FLEET_MANIFEST_DIR=/fleet (a read-only mount of that same directory).
+# FLEET_MANIFEST_DIR=/fleet (copies of just those files, #348).
 _WORKSPACE_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -174,7 +174,7 @@ class Settings(BaseSettings):
     # --- fleet discovery + delegation ---------------------------------------
     # Where to find the fleet manifests: one `<app>/app.yaml` per sibling app.
     # Dev default is the workspace root (parent of this repo); docker sets
-    # FLEET_MANIFEST_DIR=/fleet (a read-only mount of that directory).
+    # FLEET_MANIFEST_DIR=/fleet (copies of just those files, #348).
     fleet_manifest_dir: Path = _WORKSPACE_ROOT
 
     # Rewrites the HOST half of every manifest's `upstream` (host:port) — the

@@ -5,6 +5,38 @@
 # Copy .env.example -> .env and fill it in first (see README).
 
 services:
+  manifests:
+    # The only container that sees the folder holding the sibling clones (`..`:
+    # the workspace root in dev, ~/deploy in deploy). Copies each app.yaml, and
+    # nothing else, into the volume the backend reads (#348), and keeps it
+    # current. No network, no write access to `..`, and without root's special
+    # powers it can't open files their owner keeps private.
+    build:
+      context: backend/scripts
+      dockerfile_inline: |
+        FROM python:3.11-slim
+        COPY gather_manifests.py /
+        CMD ["python", "/gather_manifests.py", "/deploy", "/fleet"]
+    image: conductor-manifests
+    restart: unless-stopped
+    init: true
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
+    volumes:
+      - "..:/deploy:ro"
+      - fleet-manifests:/fleet
+    healthcheck:
+      # Touched after every pass (each 5 s).
+      test: ["CMD-SHELL", "[ -n \"$$(find /tmp/done -mmin -1)\" ]"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+      start_interval: 1s
+
   backend:
     build:
       context: .
@@ -19,10 +51,10 @@ services:
       # Trusted proxy is nginx (compose subnet); keep in sync with the fixed
       # subnet under `networks:` below.
       TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.29.0.0/16}
-      # Fleet discovery: the sibling apps' app.yaml files are mounted at /fleet
-      # (see volumes below); the container reaches host-bound app ports via
-      # host.docker.internal, so rewrite every manifest's upstream host to it
-      # (the port is preserved).
+      # Fleet discovery: copies of the sibling apps' app.yaml files are at
+      # /fleet (see the `manifests` service); the container reaches host-bound
+      # app ports via host.docker.internal, so rewrite every manifest's
+      # upstream host to it (the port is preserved).
       FLEET_MANIFEST_DIR: /fleet
       FLEET_UPSTREAM_HOST: host.docker.internal
       # The shared ../llama-swap runtime on the host — the config.py default
@@ -50,11 +82,12 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ./data:/data              # SQLite file + WAL sidecars + replica persist here
-      # The directory holding the sibling clones' app.yaml manifests. In dev
-      # `..` is the workspace root; in deploy the compose runs from
-      # ~/deploy/conductor, so `..` is ~/deploy (the clean clones live there).
-      # Read-only: conductor only reads manifests, never writes them.
-      - "..:/fleet:ro"
+      # Only the copied app.yaml files. Never mount `..` here: it holds other
+      # apps' data, .env files and the CI runners' keys (#348).
+      - fleet-manifests:/fleet:ro
+    depends_on:
+      manifests:
+        condition: service_healthy   # the first copy is done
     # No `ports:` — the backend is reachable only over the compose network
     # (nginx), never from the host or LAN directly.
     healthcheck:
@@ -106,6 +139,10 @@ services:
       - ./litestream.yml:/etc/litestream.yml:ro
     networks:
       - appnet
+
+volumes:
+  # Copies only; `manifests` refills it if it is ever deleted.
+  fleet-manifests:
 
 networks:
   appnet:

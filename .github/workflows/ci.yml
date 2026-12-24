@@ -37,6 +37,9 @@ jobs:
       - run: pip install -e .[dev] -c requirements.lock
       - name: Run tests
         run: pytest
+        env:
+          # Also start the real containers and try to read a private file (#348).
+          CONDUCTOR_CONTAINER_TESTS: "1"
 
   # Non-blocking vendored-file drift check (agent-standard master plan §11):
   # clones the canonical repos next to this checkout and runs check-sync.sh;
