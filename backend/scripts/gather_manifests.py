@@ -98,4 +98,4 @@ def main(source: Path, target: Path, done: Path, every: float) -> None:
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]), Path("/tmp/done"), every=5)
+    main(Path(sys.argv[1]), Path(sys.argv[2]), Path("/tmp/done"), every=1)
