@@ -21,6 +21,7 @@ degrades the app to a non-agent fleet member (recorded, but it gets no tool).
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -404,9 +405,23 @@ def discover_fleet(
     return Fleet(apps=tuple(apps))
 
 
+def wait_for_copies(folder: Path, seconds: float = 30) -> None:
+    """In Docker the manifests are copies, and after a reboot they can be old:
+    nothing makes the backend start after the ``manifests`` container then. So
+    wait for a pass that began after this. If none comes, the old copies are
+    better than no apps. Without the marker they aren't copies."""
+    marker, started = folder / ".gathered", time.time()
+    while marker.exists() and marker.stat().st_mtime < started:
+        if time.time() > started + seconds:
+            logger.warning("fleet_copies_are_old", folder=str(folder))
+            return
+        time.sleep(0.1)
+
+
 def fleet_from_settings() -> Fleet:
     """The fleet as configured (``FLEET_MANIFEST_DIR`` / ``FLEET_UPSTREAM_HOST``)."""
     settings = get_settings()
+    wait_for_copies(Path(settings.fleet_manifest_dir))
     return discover_fleet(
         settings.fleet_manifest_dir,
         upstream_host=settings.fleet_upstream_host,

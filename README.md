@@ -114,6 +114,11 @@ workspace gateway proxies `conductor.$HOMELAB_DOMAIN` here once `app.yaml` is
 picked up by `gateway/gen.py`. The backend publishes no host port — it's
 reachable only via nginx and the compose network.
 
+The backend sees only copies of the sibling apps' `app.yaml` files. A small
+`manifests` container, which has no network, is the only one that sees the
+folder they live in; it recopies them every second. Conductor waits for a new
+copy at startup, so a new app shows up at its next restart.
+
 A `litestream` sidecar replicates `data/conductor.db` continuously to
 `data/replica/` (`litestream.yml`); restore and off-host targets are in
 [`docs/backups.md`](docs/backups.md).

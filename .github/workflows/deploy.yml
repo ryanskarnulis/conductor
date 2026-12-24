@@ -25,6 +25,9 @@ jobs:
           git diff --quiet && git diff --cached --quiet || { echo "deploy clone is dirty"; exit 1; }
           before=$(git rev-parse HEAD)
           git pull --ff-only origin main
+          # The backend waits for this one. If it fails, stop here, while the old
+          # backend is still up (#348).
+          docker compose up -d --build --wait manifests
           docker compose up -d --build
           # Check the API the way a browser and the gateway reach it: through
           # nginx. The backend's own healthcheck can pass while nginx still
