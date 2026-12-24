@@ -70,7 +70,7 @@ def gather(source: Path, target: Path) -> dict[str, str]:
     are done. If it never had one, it is only skipped."""
     skipped: dict[str, str] = {}
     unread: dict[str, str] = {}
-    found = {STARTED}
+    found = {STARTED, f"{STARTED}-new"}
     for app in sorted(os.listdir(source)):
         try:
             content = read_manifest(source, app)
@@ -121,8 +121,11 @@ def main(source: Path, target: Path, done: Path, every: float) -> None:
                 if skipped[app] != before.get(app):
                     print(f"skipped {app}/{MANIFEST}: {skipped[app]}", flush=True)
             before, failed = skipped, ""
-            (target / STARTED).touch()
-            os.utime(target / STARTED, (began, began))
+            # Whole and with its time, so the backend never sees a newer one.
+            new = target / f"{STARTED}-new"
+            new.touch()
+            os.utime(new, (began, began))
+            new.replace(target / STARTED)
             done.touch()
         time.sleep(every)
 
