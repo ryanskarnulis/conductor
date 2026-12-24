@@ -145,8 +145,8 @@ def test_the_mark_says_when_the_pass_began(
 
     monkeypatch.setattr(gather_manifests, "gather", slow)
     with pytest.raises(KeyboardInterrupt):
-        nap, pause = time.sleep, stop
-        monkeypatch.setattr(gather_manifests.time, "sleep", lambda s: nap(s) if s < 1 else pause(s))
+        nap = time.sleep
+        monkeypatch.setattr("time.sleep", lambda s: nap(s) if s < 1 else stop(s))
         gather_manifests.main(deploy, copies, tmp_path / "done", every=1)
     assert (copies / ".gathered").stat().st_mtime < ended[0] - 0.2
 
