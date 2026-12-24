@@ -24,12 +24,13 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp]
     volumes:
       - "..:/deploy:ro"
       - fleet-manifests:/fleet
     healthcheck:
       # Touched after every pass (each second).
-      test: ["CMD-SHELL", "[ -n \"$$(find /fleet/.gathered -mmin -1)\" ]"]
+      test: ["CMD-SHELL", "[ -n \"$$(find /tmp/done -mmin -1)\" ]"]
       interval: 30s
       timeout: 5s
       retries: 3

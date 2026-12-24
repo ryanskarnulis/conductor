@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from app.fleet.manifests import wait_for_copies
+from scripts import gather_manifests
 from scripts.gather_manifests import gather
 
 REPO = Path(__file__).resolve().parents[2]
@@ -120,6 +121,34 @@ def test_one_that_cannot_be_read_just_now_keeps_its_copy(deploy: Path, copies: P
     with pytest.raises(OSError, match="chess"):
         gather(deploy, copies)
     assert _files(copies) == ["chess/app.yaml", "music/app.yaml"]
+
+
+def test_a_private_folder_that_is_no_app_is_only_skipped(deploy: Path, copies: Path) -> None:
+    (deploy / "private").mkdir(mode=0)
+    assert list(gather(deploy, copies)) == ["private"]
+    assert _files(copies) == ["chess/app.yaml"]
+
+
+def test_the_mark_says_when_the_pass_began(
+    deploy: Path, copies: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An app that came during it may not be in it."""
+    ended: list[float] = []
+
+    def slow(source: Path, target: Path) -> dict[str, str]:
+        time.sleep(0.3)
+        ended.append(time.time())
+        return {}
+
+    def stop(_: float) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(gather_manifests, "gather", slow)
+    with pytest.raises(KeyboardInterrupt):
+        nap, pause = time.sleep, stop
+        monkeypatch.setattr(gather_manifests.time, "sleep", lambda s: nap(s) if s < 1 else pause(s))
+        gather_manifests.main(deploy, copies, tmp_path / "done", every=1)
+    assert (copies / ".gathered").stat().st_mtime < ended[0] - 0.2
 
 
 def test_startup_waits_for_a_new_copy(tmp_path: Path) -> None:

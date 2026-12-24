@@ -408,7 +408,8 @@ def discover_fleet(
 def wait_for_copies(folder: Path, seconds: float = 30) -> None:
     """In Docker the manifests are copies, and after a reboot they can be old:
     nothing makes the backend start after the ``manifests`` container then. So
-    wait for its next pass. Without its marker they aren't copies."""
+    wait for a pass that began after this. If none comes, the old copies are
+    better than no apps. Without the marker they aren't copies."""
     marker, started = folder / ".gathered", time.time()
     while marker.exists() and marker.stat().st_mtime < started:
         if time.time() > started + seconds:

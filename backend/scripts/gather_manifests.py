@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 MANIFEST = "app.yaml"
-DONE = ".gathered"  # touched after each pass; the backend waits for a new one
+STARTED = ".gathered"  # says when the last good pass began; the backend waits for a new one
 _NO_LINKS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
@@ -67,10 +67,10 @@ def gather(source: Path, target: Path) -> dict[str, str]:
 
     Returns the apps whose manifest was refused, with why. One that can't be
     read just now keeps its last copy, and raises ``OSError`` once the others
-    are done."""
+    are done. If it never had one, it is only skipped."""
     skipped: dict[str, str] = {}
     unread: dict[str, str] = {}
-    found = {DONE}
+    found = {STARTED}
     for app in sorted(os.listdir(source)):
         try:
             content = read_manifest(source, app)
@@ -78,7 +78,8 @@ def gather(source: Path, target: Path) -> dict[str, str]:
             skipped[app] = str(exc)
             continue
         except OSError as exc:
-            unread[app] = str(exc)
+            known = (target / app / MANIFEST).exists()
+            (unread if known else skipped)[app] = str(exc)
             found.add(app)
             continue
         if content is None:
@@ -101,11 +102,13 @@ def gather(source: Path, target: Path) -> dict[str, str]:
     return skipped
 
 
-def main(source: Path, target: Path, every: float) -> None:
-    """Gather forever. ``DONE`` stays old while something can't be read."""
+def main(source: Path, target: Path, done: Path, every: float) -> None:
+    """Gather forever. ``done`` is for the healthcheck: this container's own, so
+    not left from one before it. Both marks stay old while a copy can't be renewed."""
     before: dict[str, str] = {}
     failed = ""
     while True:
+        began = time.time()
         try:
             skipped = gather(source, target)
         except OSError as exc:
@@ -118,9 +121,11 @@ def main(source: Path, target: Path, every: float) -> None:
                 if skipped[app] != before.get(app):
                     print(f"skipped {app}/{MANIFEST}: {skipped[app]}", flush=True)
             before, failed = skipped, ""
-            (target / DONE).touch()
+            (target / STARTED).touch()
+            os.utime(target / STARTED, (began, began))
+            done.touch()
         time.sleep(every)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]), every=1)
+    main(Path(sys.argv[1]), Path(sys.argv[2]), Path("/tmp/done"), every=1)
